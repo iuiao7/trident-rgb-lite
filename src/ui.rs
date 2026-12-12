@@ -651,6 +651,7 @@ pub fn run_ui_window() -> Result<(), String> {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([780.0, 520.0])
             .with_min_inner_size([700.0, 460.0]),
+        centered: true,
         ..Default::default()
     };
 
