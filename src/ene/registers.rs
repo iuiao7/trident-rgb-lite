@@ -50,8 +50,9 @@ pub enum ChannelOrder {
     Rbg,
 }
 
-/// Verified hardware channel order (confirmed on target hardware in Phase 0).
-pub const VERIFIED_CHANNEL_ORDER: ChannelOrder = ChannelOrder::Gbr;
+/// Verified hardware channel order (confirmed on target ASUS ROG B850-G + G.Skill DDR5
+/// `AUDA0-E6K5-0101` in Phase 0: `0x71` = left stick, `0x73` = right stick, `[R, B, G]` byte order).
+pub const VERIFIED_CHANNEL_ORDER: ChannelOrder = ChannelOrder::Rbg;
 
 /// Lighting modes supported by G.Skill / ENE DRAM controllers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
