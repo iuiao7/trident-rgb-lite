@@ -71,8 +71,10 @@ impl EneController {
             Self::remap_unassigned_sticks(bus, port)?;
 
             for &addr in ENE_DRAM_CANDIDATE_ADDRS {
-                if bus.read_byte(port, addr).is_err() {
-                    continue;
+                match bus.read_byte(port, addr) {
+                    Ok(_) => {}
+                    Err(HalError::NoResponse) => continue,
+                    Err(e) => return Err(e),
                 }
                 if Self::is_micron_skip(bus, port, addr).unwrap_or(true) {
                     continue;
@@ -125,23 +127,29 @@ impl EneController {
     fn remap_unassigned_sticks<T: SmbusTransport>(bus: &mut T, port: u8) -> Result<(), HalError> {
         let mut candidate_idx = 0usize;
         for slot in 0u8..8 {
-            if bus.read_byte(port, ENE_DRAM_REMAP_ADDR).is_err() {
-                break;
+            match bus.read_byte(port, ENE_DRAM_REMAP_ADDR) {
+                Ok(_) => {}
+                Err(HalError::NoResponse) => break,
+                Err(e) => return Err(e),
             }
 
             while candidate_idx < ENE_DRAM_CANDIDATE_ADDRS.len() {
                 let candidate = ENE_DRAM_CANDIDATE_ADDRS[candidate_idx];
                 candidate_idx += 1;
-                if bus.read_byte(port, candidate).is_err() {
-                    Self::write_register(bus, port, ENE_DRAM_REMAP_ADDR, ENE_REG_SLOT_INDEX, slot)?;
-                    Self::write_register(
-                        bus,
-                        port,
-                        ENE_DRAM_REMAP_ADDR,
-                        ENE_REG_I2C_ADDRESS,
-                        candidate << 1,
-                    )?;
-                    break;
+                match bus.read_byte(port, candidate) {
+                    Ok(_) => {}
+                    Err(HalError::NoResponse) => {
+                        Self::write_register(bus, port, ENE_DRAM_REMAP_ADDR, ENE_REG_SLOT_INDEX, slot)?;
+                        Self::write_register(
+                            bus,
+                            port,
+                            ENE_DRAM_REMAP_ADDR,
+                            ENE_REG_I2C_ADDRESS,
+                            candidate << 1,
+                        )?;
+                        break;
+                    }
+                    Err(e) => return Err(e),
                 }
             }
         }
