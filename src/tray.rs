@@ -18,10 +18,11 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIcon, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
     DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW,
-    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow,
-    TrackPopupMenu, TranslateMessage, CW_USEDEFAULT, HICON, MF_CHECKED, MF_SEPARATOR, MF_STRING,
-    MF_UNCHECKED, MSG, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_APP, WM_COMMAND, WM_DESTROY,
-    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_POWERBROADCAST, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    IsIconic, LoadImageW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
+    SetForegroundWindow, ShowWindow, TrackPopupMenu, TranslateMessage, CW_USEDEFAULT, HICON,
+    IMAGE_ICON, LR_DEFAULTSIZE, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SW_RESTORE,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_APP, WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK,
+    WM_LBUTTONUP, WM_POWERBROADCAST, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 
 use crate::app_state::AppState;
@@ -135,6 +136,9 @@ pub fn open_or_focus_ui() {
     if let Ok(ui_hwnd) = unsafe { FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) } {
         if !ui_hwnd.0.is_null() {
             unsafe {
+                if IsIconic(ui_hwnd).as_bool() {
+                    let _ = ShowWindow(ui_hwnd, SW_RESTORE);
+                }
                 let _ = SetForegroundWindow(ui_hwnd);
             }
             return;
@@ -149,7 +153,25 @@ pub fn open_or_focus_ui() {
     }
 }
 
-/// Builds a compact 32x32 RGB-accented RAM stick tray icon in memory (no external `.ico`).
+fn load_or_create_tray_icon(hinst: windows::Win32::Foundation::HMODULE) -> HICON {
+    if let Ok(handle) = unsafe {
+        LoadImageW(
+            Some(hinst.into()),
+            PCWSTR(1usize as *const u16),
+            IMAGE_ICON,
+            0,
+            0,
+            LR_DEFAULTSIZE,
+        )
+    } {
+        if !handle.0.is_null() {
+            return HICON(handle.0);
+        }
+    }
+    create_ram_tray_icon()
+}
+
+/// Builds a compact 32x32 RGB-accented RAM stick tray icon in memory (fallback if resource missing).
 fn create_ram_tray_icon() -> HICON {
     const W: usize = 32;
     const H: usize = 32;
@@ -412,7 +434,7 @@ pub fn run_tray_loop() -> Result<(), String> {
     }
     .map_err(|e| format!("CreateWindowExW: {e}"))?;
 
-    let icon = create_ram_tray_icon();
+    let icon = load_or_create_tray_icon(hinst);
     unsafe { TRAY_HICON = icon };
     add_tray_icon(hwnd, icon);
 

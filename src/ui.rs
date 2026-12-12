@@ -3,9 +3,11 @@
 //! Designed to run on demand when opened from the user or tray icon, freeing all
 //! GPU/UI memory completely when closed/minimized back to the pure-Win32 tray.
 
+use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, RichText, Vec2};
+use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, FontId, RichText, TextStyle, Vec2};
 
 use crate::app_state::{AppState, TargetDevice};
 use crate::aura_usb::controller::{open_live_aura, AuraMainboardController, HidapiAuraTransport};
@@ -27,6 +29,18 @@ const QUICK_SWATCHES: &[(&str, [u8; 3])] = &[
     ("珊瑚粉", [255, 70, 150]),
 ];
 
+const FONT_CANDIDATES: &[(&str, &str)] = &[
+    ("微软雅黑", r"C:\Windows\Fonts\msyh.ttc"),
+    ("微软雅黑粗体", r"C:\Windows\Fonts\msyhbd.ttc"),
+    ("等线", r"C:\Windows\Fonts\Deng.ttf"),
+    ("黑体", r"C:\Windows\Fonts\simhei.ttf"),
+    ("楷体", r"C:\Windows\Fonts\simkai.ttf"),
+    ("宋体", r"C:\Windows\Fonts\simsun.ttc"),
+    ("思源黑体", r"C:\Windows\Fonts\Noto Sans SC (TrueType).otf"),
+];
+
+const APP_ICON_64_RGBA: &[u8] = include_bytes!("../assets/app_icon_64.rgba");
+
 struct TridentUiApp {
     state: AppState,
     config_path: std::path::PathBuf,
@@ -40,12 +54,13 @@ struct TridentUiApp {
     hex_input: String,
     last_message: Option<String>,
     allow_exit_tray: bool,
+    applied_font_name: String,
+    applied_font_size: u8,
+    available_fonts: Vec<(&'static str, &'static str)>,
 }
 
 impl TridentUiApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        install_chinese_font(&cc.egui_ctx);
-
         let mut visuals = egui::Visuals::dark();
         visuals.panel_fill = Color32::from_rgb(22, 24, 30);
         visuals.window_fill = Color32::from_rgb(28, 31, 38);
@@ -57,6 +72,12 @@ impl TridentUiApp {
             .ok();
         let mut cfg = AppConfig::load_or_default(&config_path);
         cfg.auto_start = is_auto_start_enabled();
+        let available_fonts = discover_available_fonts();
+        let font_name = cfg.font_name.clone();
+        let font_size = cfg.font_size;
+        install_chinese_font(&cc.egui_ctx, &font_name, &available_fonts);
+        apply_font_size(&cc.egui_ctx, font_size);
+
         let state = AppState::new(cfg);
 
         let (bus, sticks, hw_status) = match probe::open_live_bus(None) {
@@ -104,6 +125,9 @@ impl TridentUiApp {
             hex_input,
             last_message: None,
             allow_exit_tray: false,
+            applied_font_name: font_name,
+            applied_font_size: font_size,
+            available_fonts,
         }
     }
 
@@ -554,6 +578,34 @@ impl TridentUiApp {
             }
         });
 
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label("界面字体:");
+            let current_font = self.state.draft.font_name.clone();
+            let mut chosen_font = current_font.clone();
+            egui::ComboBox::from_id_salt("ui_font_combo")
+                .selected_text(&current_font)
+                .show_ui(ui, |ui| {
+                    for &(name, _) in &self.available_fonts {
+                        ui.selectable_value(&mut chosen_font, name.to_string(), name);
+                    }
+                });
+            if chosen_font != current_font {
+                let save_name = chosen_font.clone();
+                self.save_global_flags(|c| c.font_name = save_name.clone());
+            }
+
+            ui.separator();
+
+            let mut font_size = self.state.draft.font_size;
+            if ui
+                .add(egui::Slider::new(&mut font_size, 12..=22).text("字号"))
+                .changed()
+            {
+                self.save_global_flags(|c| c.font_size = font_size);
+            }
+        });
+
         if let Some(ref msg) = self.last_message {
             ui.label(RichText::new(msg).small().color(Color32::from_rgb(180, 210, 255)));
         }
@@ -564,6 +616,15 @@ impl eframe::App for TridentUiApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if ctx.input(|i| i.focused) {
             self.reload_if_modified_externally();
+        }
+
+        if self.state.draft.font_name != self.applied_font_name {
+            self.applied_font_name = self.state.draft.font_name.clone();
+            install_chinese_font(ctx, &self.applied_font_name, &self.available_fonts);
+        }
+        if self.state.draft.font_size != self.applied_font_size {
+            self.applied_font_size = self.state.draft.font_size;
+            apply_font_size(ctx, self.applied_font_size);
         }
 
         let now = Instant::now();
@@ -592,13 +653,26 @@ impl eframe::App for TridentUiApp {
     }
 }
 
-fn install_chinese_font(ctx: &egui::Context) {
-    let font_candidates = [
-        r"C:\Windows\Fonts\msyh.ttc",
-        r"C:\Windows\Fonts\msyh.ttf",
-        r"C:\Windows\Fonts\simhei.ttf",
-    ];
-    for path in &font_candidates {
+fn discover_available_fonts() -> Vec<(&'static str, &'static str)> {
+    FONT_CANDIDATES
+        .iter()
+        .copied()
+        .filter(|(_, path)| Path::new(path).is_file())
+        .collect()
+}
+
+fn install_chinese_font(
+    ctx: &egui::Context,
+    preferred_name: &str,
+    available: &[(&'static str, &'static str)],
+) {
+    let preferred_path = available
+        .iter()
+        .find(|(name, _)| *name == preferred_name)
+        .map(|(_, path)| *path)
+        .or_else(|| available.first().map(|(_, path)| *path));
+
+    if let Some(path) = preferred_path {
         if let Ok(bytes) = std::fs::read(path) {
             let mut defs = FontDefinitions::default();
             defs.font_data
@@ -615,6 +689,32 @@ fn install_chinese_font(ctx: &egui::Context) {
             return;
         }
     }
+}
+
+fn apply_font_size(ctx: &egui::Context, font_size: u8) {
+    let base = (font_size.clamp(12, 22)) as f32;
+    let mut style = (*ctx.style()).clone();
+    style.text_styles.insert(
+        TextStyle::Small,
+        FontId::new((base - 2.5).max(10.0), FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        TextStyle::Body,
+        FontId::new(base, FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        TextStyle::Button,
+        FontId::new(base, FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        TextStyle::Monospace,
+        FontId::new((base - 0.5).max(11.0), FontFamily::Monospace),
+    );
+    style.text_styles.insert(
+        TextStyle::Heading,
+        FontId::new(base + 3.0, FontFamily::Proportional),
+    );
+    ctx.set_style(style);
 }
 
 fn format_hex(c: [u8; 3]) -> String {
@@ -647,10 +747,16 @@ mod tests {
 
 /// Launches the on-demand Chinese configuration window.
 pub fn run_ui_window() -> Result<(), String> {
+    let icon = egui::IconData {
+        rgba: APP_ICON_64_RGBA.to_vec(),
+        width: 64,
+        height: 64,
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([780.0, 520.0])
-            .with_min_inner_size([700.0, 460.0]),
+            .with_inner_size([880.0, 600.0])
+            .with_min_inner_size([740.0, 480.0])
+            .with_icon(Arc::new(icon)),
         centered: true,
         ..Default::default()
     };

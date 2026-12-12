@@ -67,6 +67,14 @@ impl Default for ProfileConfig {
     }
 }
 
+fn default_font_size() -> u8 {
+    16
+}
+
+fn default_font_name() -> String {
+    "微软雅黑".to_string()
+}
+
 /// Top-level portable configuration stored in `config.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -76,6 +84,10 @@ pub struct AppConfig {
     pub auto_start: bool,
     pub startup_exit_after_apply: bool,
     pub minimize_to_tray_on_close: bool,
+    #[serde(default = "default_font_size")]
+    pub font_size: u8,
+    #[serde(default = "default_font_name")]
+    pub font_name: String,
     pub profiles: [ProfileConfig; PROFILE_COUNT],
 }
 
@@ -91,6 +103,8 @@ impl Default for AppConfig {
             auto_start: false,
             startup_exit_after_apply: false,
             minimize_to_tray_on_close: true,
+            font_size: default_font_size(),
+            font_name: default_font_name(),
             profiles,
         }
     }
@@ -140,6 +154,10 @@ impl AppConfig {
     pub fn normalize(&mut self, min_sticks: usize) {
         let target_sticks = min_sticks.max(1);
         self.active_profile = self.active_profile.min(PROFILE_COUNT - 1);
+        self.font_size = self.font_size.clamp(12, 22);
+        if self.font_name.trim().is_empty() {
+            self.font_name = default_font_name();
+        }
         for (idx, profile) in self.profiles.iter_mut().enumerate() {
             if profile.name.trim().is_empty() {
                 profile.name = format!("配置 {}", idx + 1);
@@ -221,5 +239,22 @@ mod tests {
         assert_eq!(loaded, cfg);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_font_settings_default_and_clamp_range() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.font_size, 16);
+        assert_eq!(cfg.font_name, "微软雅黑");
+
+        cfg.font_size = 4;
+        cfg.font_name = "   ".into();
+        cfg.normalize(2);
+        assert_eq!(cfg.font_size, 12);
+        assert_eq!(cfg.font_name, "微软雅黑");
+
+        cfg.font_size = 99;
+        cfg.normalize(2);
+        assert_eq!(cfg.font_size, 22);
     }
 }
