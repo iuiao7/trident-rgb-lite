@@ -2,4 +2,5 @@
 /dist/
 /.superpowers/
 config.json
+probe-report.txt
 *.pdb
