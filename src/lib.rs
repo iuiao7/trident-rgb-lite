@@ -10,3 +10,5 @@ pub mod ene;
 pub mod hal;
 pub mod probe;
 pub mod startup;
+pub mod tray;
+pub mod ui;

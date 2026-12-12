@@ -1,9 +1,26 @@
 #![windows_subsystem = "windows"]
 //! Entry point for TridentRGB Lite.
 
+use std::os::windows::process::CommandExt;
+use std::process::Command;
+use std::time::Duration;
+
 use clap::Parser;
-use trident_rgb_lite::ene::registers::ChannelOrder;
+use trident_rgb_lite::config::AppConfig;
+use trident_rgb_lite::ene::registers::{ChannelOrder, VERIFIED_CHANNEL_ORDER};
 use trident_rgb_lite::probe;
+use trident_rgb_lite::startup;
+use trident_rgb_lite::tray::{self, WM_APP_SHOW_UI};
+use trident_rgb_lite::ui;
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK, SW_SHOWNORMAL};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Lightweight portable controller for G.Skill DDR5 RGB lighting via PawnIO.
 #[derive(Debug, Parser)]
@@ -24,19 +41,105 @@ struct Cli {
     /// Apply saved configuration silently (used by Windows logon auto-start).
     #[arg(long)]
     apply_silent: bool,
+
+    /// Run only the pure-Win32 system tray and power-event listener.
+    #[arg(long)]
+    tray: bool,
+
+    /// Run only the configuration window (spawned on demand by tray).
+    #[arg(long)]
+    ui: bool,
 }
 
 fn attach_parent_console_if_present() {
-    #[cfg(target_os = "windows")]
     unsafe {
-        use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
         let _ = AttachConsole(ATTACH_PARENT_PROCESS);
     }
 }
 
+fn is_elevated() -> bool {
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elev = TOKEN_ELEVATION::default();
+        let mut ret_len = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some((&mut elev as *mut TOKEN_ELEVATION).cast()),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        ok && elev.TokenIsElevated != 0
+    }
+}
+
+fn relaunch_elevated(args: &str) -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let verb: Vec<u16> = "runas\0".encode_utf16().collect();
+    let file: Vec<u16> = exe.to_string_lossy().encode_utf16().chain(Some(0)).collect();
+    let params: Vec<u16> = args.encode_utf16().chain(Some(0)).collect();
+
+    let h = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(file.as_ptr()),
+            if args.is_empty() {
+                PCWSTR::null()
+            } else {
+                PCWSTR(params.as_ptr())
+            },
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    (h.0 as isize) > 32
+}
+
+fn show_error_dialog(msg: &str) {
+    let text: Vec<u16> = msg.encode_utf16().chain(Some(0)).collect();
+    let title: Vec<u16> = "TridentRGB Lite\0".encode_utf16().collect();
+    unsafe {
+        let _ = MessageBoxW(
+            None,
+            PCWSTR(text.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
+fn run_apply_silent() -> Result<(), String> {
+    let cfg = AppConfig::load_or_default(&AppConfig::default_path());
+    if let Ok(mut bus) = probe::open_live_bus(None) {
+        let _ = startup::apply_config_with_retry(
+            &mut bus,
+            &[0, 2, 1],
+            &cfg,
+            VERIFIED_CHANNEL_ORDER,
+            8,
+            Duration::from_millis(1500),
+        );
+    }
+    if !cfg.startup_exit_after_apply {
+        tray::run_tray_loop()?;
+    }
+    Ok(())
+}
+
 fn main() {
-    attach_parent_console_if_present();
     let cli = Cli::parse();
+
+    if cli.probe || cli.test_color.is_some() || cli.test_mode.is_some() {
+        attach_parent_console_if_present();
+    }
 
     if cli.probe {
         if let Err(err) = probe::run_probe() {
@@ -78,6 +181,55 @@ fn main() {
     }
 
     if cli.apply_silent {
-        println!("Silent apply command ready (will be wired in Task 6).");
+        if let Err(e) = run_apply_silent() {
+            show_error_dialog(&e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if !is_elevated() {
+        let forward_arg = if cli.tray {
+            "--tray"
+        } else if cli.ui {
+            "--ui"
+        } else {
+            ""
+        };
+        if relaunch_elevated(forward_arg) {
+            return;
+        }
+        show_error_dialog("需要管理员权限才能通过 PawnIO 控制内存条灯光。");
+        std::process::exit(1);
+    }
+
+    if cli.tray {
+        if let Err(e) = tray::run_tray_loop() {
+            show_error_dialog(&e);
+        }
+        return;
+    }
+
+    if cli.ui {
+        if let Err(e) = ui::run_ui_window() {
+            show_error_dialog(&e);
+        }
+        return;
+    }
+
+    // Default interactive launch: if already in tray, wake UI; else start tray + UI.
+    if tray::notify_tray(WM_APP_SHOW_UI) {
+        return;
+    }
+
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = Command::new(exe)
+            .arg("--tray")
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
+
+    if let Err(e) = ui::run_ui_window() {
+        show_error_dialog(&e);
     }
 }
