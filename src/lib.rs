@@ -3,3 +3,5 @@
 //! Separated from `main.rs` so hardware protocol encoding, SMBus transport
 //! mocking, configuration persistence, and UI state transitions can be tested
 //! deterministically without a live GUI or elevated kernel handle.
+
+pub mod hal;
