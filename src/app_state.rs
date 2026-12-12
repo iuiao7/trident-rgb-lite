@@ -76,6 +76,36 @@ impl AppState {
         Ok(())
     }
 
+    /// Patches only global settings (`active_profile`, `led_off`, `auto_start`, tray/exit flags)
+    /// in `saved` and `draft` without committing unrelated unsaved profile lighting edits.
+    pub fn save_global_flags<F>(&mut self, path: &Path, mut patch: F) -> std::io::Result<()>
+    where
+        F: FnMut(&mut AppConfig),
+    {
+        patch(&mut self.saved);
+        patch(&mut self.draft);
+        self.saved.save_atomic(path)?;
+        self.dirty = self.draft != self.saved;
+        Ok(())
+    }
+
+    /// Synchronizes an externally updated `config.json` (e.g., from the tray menu)
+    /// without throwing away unsaved `draft` profile edits.
+    pub fn sync_external_saved(&mut self, mut external: AppConfig) {
+        external.normalize(2);
+        self.saved = external.clone();
+        if !self.dirty {
+            self.draft = external;
+        } else {
+            self.draft.active_profile = external.active_profile;
+            self.draft.led_off = external.led_off;
+            self.draft.auto_start = external.auto_start;
+            self.draft.startup_exit_after_apply = external.startup_exit_after_apply;
+            self.draft.minimize_to_tray_on_close = external.minimize_to_tray_on_close;
+            self.dirty = self.draft != self.saved;
+        }
+    }
+
     /// Discards unsaved UI changes and restores `draft` from `saved`.
     pub fn reset(&mut self) {
         self.draft = self.saved.clone();
@@ -200,5 +230,36 @@ mod tests {
         assert!(!state.take_due_preview(t0 + Duration::from_millis(40)));
         assert!(state.take_due_preview(t0 + Duration::from_millis(80)));
         assert!(!state.take_due_preview(t0 + Duration::from_millis(120)));
+    }
+
+    #[test]
+    fn test_patch_global_setting_does_not_commit_unsaved_profile_edits() {
+        let dir = std::env::temp_dir().join("trident_rgb_lite_test_patch_global");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("config.json");
+
+        let initial = AppConfig::default();
+        initial.save_atomic(&path).unwrap();
+        let mut state = AppState::new(initial);
+
+        // Unsaved lighting edit on profile 0
+        state.draft.profiles[0].sticks[0].colors[0] = [255, 0, 0];
+        state.dirty = true;
+
+        // Toggling a global flag should only persist that flag, not the unsaved red color.
+        state.save_global_flags(&path, |c| c.auto_start = true).unwrap();
+        let on_disk = AppConfig::load_or_default(&path);
+        assert!(on_disk.auto_start);
+        assert_eq!(on_disk.profiles[0].sticks[0].colors[0], [0, 180, 255]);
+        assert!(state.dirty);
+
+        // External reload updates `saved` without discarding dirty `draft`.
+        let mut external = on_disk.clone();
+        external.led_off = true;
+        state.sync_external_saved(external);
+        assert!(state.saved.led_off);
+        assert_eq!(state.draft.profiles[0].sticks[0].colors[0], [255, 0, 0]);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

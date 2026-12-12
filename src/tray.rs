@@ -5,7 +5,9 @@
 
 use std::os::windows::process::CommandExt;
 use std::process::Command;
-use std::time::Duration;
+use std::sync::mpsc::{self, Sender};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -42,6 +44,64 @@ const IDM_EXIT: usize = 1099;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const PBT_APMRESUMESUSPEND: u32 = 0x0007;
 const PBT_APMRESUMEAUTOMATIC: u32 = 0x0012;
+const WAKE_COOLDOWN: Duration = Duration::from_secs(2);
+
+/// Coalesces back-to-back Windows power resume events (`PBT_APMRESUMEAUTOMATIC` +
+/// `PBT_APMRESUMESUSPEND`) so only one hardware re-apply runs per wake cycle.
+#[derive(Debug)]
+pub struct WakeCoalescer {
+    cooldown: Duration,
+    last_trigger: Option<Instant>,
+}
+
+impl WakeCoalescer {
+    pub fn new(cooldown: Duration) -> Self {
+        Self {
+            cooldown,
+            last_trigger: None,
+        }
+    }
+
+    pub fn should_trigger(&mut self, now: Instant) -> bool {
+        if let Some(prev) = self.last_trigger {
+            if now.duration_since(prev) < self.cooldown {
+                return false;
+            }
+        }
+        self.last_trigger = Some(now);
+        true
+    }
+}
+
+enum TrayWorkerCmd {
+    SwitchProfile(usize),
+    ToggleLedOff,
+    WakeReapply,
+}
+
+static WORKER_TX: OnceLock<Sender<TrayWorkerCmd>> = OnceLock::new();
+
+fn tray_worker() -> &'static Sender<TrayWorkerCmd> {
+    WORKER_TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<TrayWorkerCmd>();
+        std::thread::spawn(move || {
+            let mut wake_gate = WakeCoalescer::new(WAKE_COOLDOWN);
+            while let Ok(cmd) = rx.recv() {
+                match cmd {
+                    TrayWorkerCmd::SwitchProfile(idx) => handle_tray_profile_switch(idx),
+                    TrayWorkerCmd::ToggleLedOff => handle_tray_led_off_toggle(),
+                    TrayWorkerCmd::WakeReapply => {
+                        if wake_gate.should_trigger(Instant::now()) {
+                            std::thread::sleep(Duration::from_millis(600));
+                            apply_saved_to_hardware();
+                        }
+                    }
+                }
+            }
+        });
+        tx
+    })
+}
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -279,9 +339,9 @@ unsafe extern "system" fn tray_wnd_proc(
             if cmd == IDM_SHOW_UI {
                 open_or_focus_ui();
             } else if (IDM_PROFILE_BASE..IDM_PROFILE_BASE + PROFILE_COUNT).contains(&cmd) {
-                handle_tray_profile_switch(cmd - IDM_PROFILE_BASE);
+                let _ = tray_worker().send(TrayWorkerCmd::SwitchProfile(cmd - IDM_PROFILE_BASE));
             } else if cmd == IDM_LED_OFF {
-                handle_tray_led_off_toggle();
+                let _ = tray_worker().send(TrayWorkerCmd::ToggleLedOff);
             } else if cmd == IDM_EXIT {
                 let _ = DestroyWindow(hwnd);
             }
@@ -290,11 +350,7 @@ unsafe extern "system" fn tray_wnd_proc(
         WM_POWERBROADCAST => {
             let evt = wparam.0 as u32;
             if evt == PBT_APMRESUMEAUTOMATIC || evt == PBT_APMRESUMESUSPEND {
-                // Re-apply saved RAM lighting cleanly after Windows sleep/hibernate wake.
-                std::thread::spawn(|| {
-                    std::thread::sleep(Duration::from_millis(600));
-                    apply_saved_to_hardware();
-                });
+                let _ = tray_worker().send(TrayWorkerCmd::WakeReapply);
             }
             LRESULT(1)
         }
@@ -371,4 +427,19 @@ pub fn run_tray_loop() -> Result<(), String> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn test_wake_coalescer_deduplicates_back_to_back_resume_events() {
+        let mut gate = WakeCoalescer::new(Duration::from_secs(2));
+        let t0 = Instant::now();
+        assert!(gate.should_trigger(t0));
+        assert!(!gate.should_trigger(t0 + Duration::from_millis(200)));
+        assert!(gate.should_trigger(t0 + Duration::from_secs(3)));
+    }
 }

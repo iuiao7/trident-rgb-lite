@@ -76,11 +76,16 @@ impl EneController {
                     Err(HalError::NoResponse) => continue,
                     Err(e) => return Err(e),
                 }
-                if Self::is_micron_skip(bus, port, addr).unwrap_or(true) {
-                    continue;
+                match Self::is_micron_skip(bus, port, addr) {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(HalError::NoResponse) => continue,
+                    Err(e) => return Err(e),
                 }
-                let Ok(device_name) = Self::read_device_name(bus, port, addr) else {
-                    continue;
+                let device_name = match Self::read_device_name(bus, port, addr) {
+                    Ok(name) => name,
+                    Err(HalError::NoResponse) => continue,
+                    Err(e) => return Err(e),
                 };
                 // DDR5 ENE sticks (e.g. AUDA0-E6K5-0101) report their name at 0x1000
                 // even when 0x00A0..0x00AF do not contain 0x00..0x0F.
@@ -468,6 +473,39 @@ mod tests {
         assert_eq!(found[0].addr, 0x71);
         assert_eq!(found[1].addr, 0x73);
         assert_eq!(found[0].led_count, 8);
+    }
+
+    #[test]
+    fn test_discover_propagates_bus_busy_during_name_read() {
+        struct FailOnReadBus;
+        impl SmbusTransport for FailOnReadBus {
+            fn quick_write(&mut self, _port: u8, _addr: u8) -> Result<(), HalError> {
+                Err(HalError::NoResponse)
+            }
+            fn read_byte(&mut self, _port: u8, addr: u8) -> Result<u8, HalError> {
+                if addr == 0x71 {
+                    Ok(0)
+                } else {
+                    Err(HalError::NoResponse)
+                }
+            }
+            fn read_byte_data(&mut self, _port: u8, _addr: u8, _cmd: u8) -> Result<u8, HalError> {
+                Err(HalError::BusBusy)
+            }
+            fn write_byte_data(&mut self, _port: u8, _addr: u8, _cmd: u8, _val: u8) -> Result<(), HalError> {
+                Ok(())
+            }
+            fn write_word_data(&mut self, _port: u8, _addr: u8, _cmd: u8, _val: u16) -> Result<(), HalError> {
+                Err(HalError::BusBusy)
+            }
+            fn write_block_data(&mut self, _port: u8, _addr: u8, _cmd: u8, _data: &[u8]) -> Result<(), HalError> {
+                Ok(())
+            }
+        }
+
+        let mut bus = FailOnReadBus;
+        let err = EneController::discover(&mut bus, &[0]).unwrap_err();
+        assert_eq!(err, HalError::BusBusy);
     }
 
     #[test]

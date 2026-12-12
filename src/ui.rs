@@ -105,12 +105,10 @@ impl TridentUiApp {
             return;
         }
         self.last_config_mtime = Some(mtime);
-        if !self.state.dirty {
-            let mut cfg = AppConfig::load_or_default(&self.config_path);
-            cfg.auto_start = is_auto_start_enabled();
-            self.state = AppState::new(cfg);
-            self.sync_hex_from_selected_led();
-        }
+        let mut cfg = AppConfig::load_or_default(&self.config_path);
+        cfg.auto_start = is_auto_start_enabled();
+        self.state.sync_external_saved(cfg);
+        self.sync_hex_from_selected_led();
     }
 
     fn sync_hex_from_selected_led(&mut self) {
@@ -150,6 +148,22 @@ impl TridentUiApp {
         }
     }
 
+    fn save_global_flags<F>(&mut self, patch: F)
+    where
+        F: FnMut(&mut AppConfig),
+    {
+        match self.state.save_global_flags(&self.config_path, patch) {
+            Ok(()) => {
+                self.last_config_mtime = std::fs::metadata(&self.config_path)
+                    .and_then(|m| m.modified())
+                    .ok();
+            }
+            Err(e) => {
+                self.last_message = Some(format!("保存配置失败: {e}"));
+            }
+        }
+    }
+
     fn render_top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             for idx in 0..PROFILE_COUNT {
@@ -158,7 +172,11 @@ impl TridentUiApp {
                 if ui.selectable_label(selected, RichText::new(label).strong()).clicked() {
                     self.state.select_profile(idx);
                     self.sync_hex_from_selected_led();
-                    self.save_and_apply();
+                    self.save_global_flags(|c| {
+                        c.active_profile = idx;
+                        c.led_off = false;
+                    });
+                    self.push_preview_to_hardware();
                 }
             }
 
@@ -171,7 +189,9 @@ impl TridentUiApp {
             };
             if ui.selectable_label(self.state.draft.led_off, off_text).clicked() {
                 self.state.toggle_led_off();
-                self.save_and_apply();
+                let led_off = self.state.draft.led_off;
+                self.save_global_flags(|c| c.led_off = led_off);
+                self.push_preview_to_hardware();
             }
 
             ui.separator();
@@ -181,8 +201,7 @@ impl TridentUiApp {
                 if let Ok(exe) = std::env::current_exe() {
                     match set_auto_start(auto_start, &exe) {
                         Ok(()) => {
-                            self.state.draft.auto_start = auto_start;
-                            self.save_and_apply();
+                            self.save_global_flags(|c| c.auto_start = auto_start);
                         }
                         Err(e) => {
                             self.last_message = Some(e);
@@ -367,10 +386,22 @@ impl TridentUiApp {
 
                 ui.separator();
 
-                let mut brightness = active.brightness;
-                if ui.add(egui::Slider::new(&mut brightness, 0..=100).text("亮度 (%)")).changed() {
-                    self.state.active_stick_mut().brightness = brightness;
-                    self.state.mark_edited(Instant::now());
+                ui.add_enabled_ui(active.mode.uses_custom_colors(), |ui| {
+                    let mut brightness = active.brightness;
+                    if ui
+                        .add(egui::Slider::new(&mut brightness, 0..=100).text("亮度 (%)"))
+                        .changed()
+                    {
+                        self.state.active_stick_mut().brightness = brightness;
+                        self.state.mark_edited(Instant::now());
+                    }
+                });
+                if !active.mode.uses_custom_colors() {
+                    ui.label(
+                        RichText::new("当前为内存内置预设灯效，亮度由硬件固定")
+                            .small()
+                            .color(Color32::from_gray(145)),
+                    );
                 }
 
                 ui.add_enabled_ui(active.mode.uses_speed(), |ui| {
@@ -437,23 +468,22 @@ impl TridentUiApp {
 
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
+            let mut min_to_tray = self.state.draft.minimize_to_tray_on_close;
             if ui
-                .checkbox(
-                    &mut self.state.draft.minimize_to_tray_on_close,
-                    "关闭窗口时最小化到托盘",
-                )
+                .checkbox(&mut min_to_tray, "关闭窗口时最小化到托盘")
                 .changed()
             {
-                self.save_and_apply();
+                self.save_global_flags(|c| c.minimize_to_tray_on_close = min_to_tray);
             }
+            let mut exit_after = self.state.draft.startup_exit_after_apply;
             if ui
                 .checkbox(
-                    &mut self.state.draft.startup_exit_after_apply,
+                    &mut exit_after,
                     "开机应用后自动退出 (0 MB 常驻，不监听睡眠唤醒)",
                 )
                 .changed()
             {
-                self.save_and_apply();
+                self.save_global_flags(|c| c.startup_exit_after_apply = exit_after);
             }
         });
 
@@ -524,15 +554,28 @@ fn format_hex(c: [u8; 3]) -> String {
     format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
 }
 
-fn parse_hex(s: &str) -> Option<[u8; 3]> {
+pub fn parse_hex(s: &str) -> Option<[u8; 3]> {
     let clean = s.trim().trim_start_matches('#');
-    if clean.len() != 6 {
+    if !clean.is_ascii() || clean.len() != 6 {
         return None;
     }
     let r = u8::from_str_radix(&clean[0..2], 16).ok()?;
     let g = u8::from_str_radix(&clean[2..4], 16).ok()?;
     let b = u8::from_str_radix(&clean[4..6], 16).ok()?;
     Some([r, g, b])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_hex_rejects_multibyte_utf8_without_panicking() {
+        assert_eq!(parse_hex("#FF0A20"), Some([255, 10, 32]));
+        assert_eq!(parse_hex("中文"), None);
+        assert_eq!(parse_hex("#中文"), None);
+        assert_eq!(parse_hex("12中3"), None);
+    }
 }
 
 /// Launches the on-demand Chinese configuration window.

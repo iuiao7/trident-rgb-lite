@@ -118,16 +118,14 @@ fn show_error_dialog(msg: &str) {
 
 fn run_apply_silent() -> Result<(), String> {
     let cfg = AppConfig::load_or_default(&AppConfig::default_path());
-    if let Ok(mut bus) = probe::open_live_bus(None) {
-        let _ = startup::apply_config_with_retry(
-            &mut bus,
-            &[0, 2, 1],
-            &cfg,
-            VERIFIED_CHANNEL_ORDER,
-            8,
-            Duration::from_millis(1500),
-        );
-    }
+    let _ = startup::apply_with_open_retry(
+        || probe::open_live_bus(None),
+        &[0, 2, 1],
+        &cfg,
+        VERIFIED_CHANNEL_ORDER,
+        8,
+        Duration::from_millis(1500),
+    );
     if !cfg.startup_exit_after_apply {
         tray::run_tray_loop()?;
     }

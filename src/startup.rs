@@ -31,33 +31,95 @@ pub fn build_schtasks_create_args(exe_path: &Path) -> Vec<String> {
     ]
 }
 
+/// Builds the Task Scheduler XML definition for `\TridentRgbLite\AutoApply`.
+///
+/// Uses `<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>` and allows battery execution
+/// so a long-running resident tray process is never killed after 72 hours.
+pub fn build_auto_start_task_xml(exe_path: &Path) -> String {
+    let escaped_exe = exe_path
+        .display()
+        .to_string()
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;");
+
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>false</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{escaped_exe}</Command>
+      <Arguments>--apply-silent</Arguments>
+    </Exec>
+  </Actions>
+</Task>"#
+    )
+}
+
 /// Registers or deletes the Windows Task Scheduler auto-start task without flashing a console.
 pub fn set_auto_start(enabled: bool, exe_path: &Path) -> Result<(), String> {
-    let args: Vec<String> = if enabled {
-        build_schtasks_create_args(exe_path)
-    } else {
-        vec!["/Delete".into(), "/TN".into(), TASK_NAME.into(), "/F".into()]
-    };
-
-    let output = Command::new("schtasks.exe")
-        .args(&args)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("无法调用 schtasks.exe: {e}"))?;
-
-    if !enabled && !output.status.success() {
-        // Deleting a non-existent task is a harmless no-op.
-        if !is_auto_start_enabled() {
-            return Ok(());
+    if !enabled {
+        let output = Command::new("schtasks.exe")
+            .args(["/Delete", "/TN", TASK_NAME, "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("无法调用 schtasks.exe: {e}"))?;
+        if !output.status.success() && is_auto_start_enabled() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            return Err(format!("删除计划任务失败: {stdout} {stderr}").trim().to_string());
         }
+        return Ok(());
     }
 
+    let xml = build_auto_start_task_xml(exe_path);
+    let temp_xml = std::env::temp_dir().join("trident_rgb_lite_task.xml");
+    let mut utf16 = vec![0xFEFFu16];
+    utf16.extend(xml.encode_utf16());
+    let bytes: Vec<u8> = utf16.iter().flat_map(|u| u.to_le_bytes()).collect();
+    std::fs::write(&temp_xml, bytes).map_err(|e| format!("写入临时任务 XML 失败: {e}"))?;
+
+    let output = Command::new("schtasks.exe")
+        .args([
+            "/Create",
+            "/TN",
+            TASK_NAME,
+            "/XML",
+            &temp_xml.to_string_lossy(),
+            "/F",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    let _ = std::fs::remove_file(&temp_xml);
+
+    let output = output.map_err(|e| format!("无法调用 schtasks.exe: {e}"))?;
     if output.status.success() {
         Ok(())
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
-        Err(format!("计划任务操作失败: {stdout} {stderr}").trim().to_string())
+        Err(format!("计划任务创建失败: {stdout} {stderr}").trim().to_string())
     }
 }
 
@@ -69,6 +131,48 @@ pub fn is_auto_start_enabled() -> bool {
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
+}
+
+/// Opens PawnIO and applies `cfg`, retrying transient `ServiceUnavailable` and `BusBusy` errors.
+pub fn apply_with_open_retry<T, F>(
+    mut open_bus: F,
+    ports: &[u8],
+    cfg: &AppConfig,
+    order: ChannelOrder,
+    max_attempts: u32,
+    delay: Duration,
+) -> Result<usize, HalError>
+where
+    T: SmbusTransport,
+    F: FnMut() -> Result<T, HalError>,
+{
+    let attempts = max_attempts.max(1);
+    let mut last_err = None;
+
+    for attempt in 0..attempts {
+        let mut bus = match open_bus() {
+            Ok(b) => b,
+            Err(e @ (HalError::ServiceUnavailable | HalError::BusBusy))
+                if attempt + 1 < attempts =>
+            {
+                last_err = Some(e);
+                std::thread::sleep(delay);
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+
+        match apply_once(&mut bus, ports, cfg, order) {
+            Ok(count) => return Ok(count),
+            Err(HalError::BusBusy) if attempt + 1 < attempts => {
+                last_err = Some(HalError::BusBusy);
+                std::thread::sleep(delay);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+
+    Err(last_err.unwrap_or(HalError::BusBusy))
 }
 
 /// Applies `cfg` across discovered sticks, retrying transient `BusBusy` errors.
@@ -226,6 +330,40 @@ mod tests {
             Duration::from_millis(1),
         )
         .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn test_task_xml_has_no_time_limit_and_allows_battery() {
+        let xml = build_auto_start_task_xml(Path::new(r"C:\Tools\TridentRgbLite.exe"));
+        assert!(xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+        assert!(xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
+        assert!(xml.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));
+        assert!(xml.contains("<RunLevel>HighestAvailable</RunLevel>"));
+        assert!(xml.contains("--apply-silent"));
+    }
+
+    #[test]
+    fn test_apply_with_opener_retries_service_unavailable() {
+        let mut opens = 0u32;
+        let cfg = AppConfig::default();
+        let count = apply_with_open_retry(
+            || {
+                opens += 1;
+                if opens < 3 {
+                    Err(HalError::ServiceUnavailable)
+                } else {
+                    Ok(FlakySmbus::new(0))
+                }
+            },
+            &[0],
+            &cfg,
+            ChannelOrder::Rbg,
+            4,
+            Duration::from_millis(1),
+        )
+        .unwrap();
+        assert_eq!(opens, 3);
         assert_eq!(count, 1);
     }
 }
