@@ -5,6 +5,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use crate::aura_usb::controller::open_live_aura;
 use crate::ene::controller::{EneController, EneDeviceInfo, StickApplyCommand};
 use crate::ene::registers::{
     ChannelOrder, EneDirection, EneMode, ENE_DRAM_CANDIDATE_ADDRS, ENE_DRAM_REMAP_ADDR,
@@ -160,7 +161,47 @@ pub fn run_probe() -> Result<(), String> {
         }
     }
 
+    log("\n--- Probing ASUS Aura USB Mainboard (0x0B05:0x19AF) ---");
+    match open_live_aura() {
+        Ok(aura) => {
+            log(&format!(
+                "ASUS Aura USB detected: firmware={:?}, channels={}",
+                aura.firmware,
+                aura.channels.len()
+            ));
+            for ch in &aura.channels {
+                log(&format!(
+                    "  [Aura Channel {}] kind={:?} effect_ch={} leds={}",
+                    ch.index, ch.kind, ch.effect_channel, ch.num_leds
+                ));
+            }
+        }
+        Err(e) => {
+            log(&format!("ASUS Aura USB probe: {} ({e:?})", e.user_message_zh()));
+        }
+    }
+
     log("PROBE_FINISHED");
+    Ok(())
+}
+
+/// Runs `--test-mobo <r> <g> <b>` to test Static RGB on the ASUS Aura USB mainboard.
+pub fn run_test_mobo(r: u8, g: u8, b: u8) -> Result<(), String> {
+    let mut aura = open_live_aura().map_err(|e| format!("{} ({e:?})", e.user_message_zh()))?;
+    let cmd = StickApplyCommand {
+        mode: EneMode::Static,
+        colors: vec![[r, g, b]],
+        brightness: 100,
+        speed: 2,
+        direction: EneDirection::Forward,
+    };
+    aura.apply_uniform(&cmd)
+        .map_err(|e| format!("主板写入颜色失败: {} ({e:?})", e.user_message_zh()))?;
+    println!(
+        "已向主板 Aura ({}, {} 个通道) 写入 Static RGB({r},{g},{b})",
+        aura.firmware,
+        aura.channels.len()
+    );
     Ok(())
 }
 

@@ -5,6 +5,7 @@
 //! deterministically without a live GUI or elevated kernel handle.
 
 pub mod app_state;
+pub mod aura_usb;
 pub mod config;
 pub mod ene;
 pub mod hal;

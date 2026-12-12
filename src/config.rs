@@ -35,6 +35,10 @@ impl Default for StickConfig {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// One of the 4 user preset slots (`配置 1` ~ `配置 4`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -42,7 +46,13 @@ pub struct ProfileConfig {
     pub name: String,
     /// When `true`, `sticks[0]` controls all detected RAM sticks uniformly.
     pub sync_sticks: bool,
+    /// When `true`, `sticks[0]` also drives motherboard & ARGB lighting.
+    #[serde(default = "default_true")]
+    pub sync_mobo: bool,
     pub sticks: Vec<StickConfig>,
+    /// Independent motherboard & ARGB lighting parameters when `sync_mobo` is `false`.
+    #[serde(default)]
+    pub mobo: StickConfig,
 }
 
 impl Default for ProfileConfig {
@@ -50,7 +60,9 @@ impl Default for ProfileConfig {
         Self {
             name: "配置".to_string(),
             sync_sticks: true,
+            sync_mobo: true,
             sticks: vec![StickConfig::default(), StickConfig::default()],
+            mobo: StickConfig::default(),
         }
     }
 }
@@ -136,14 +148,19 @@ impl AppConfig {
                 profile.sticks.push(StickConfig::default());
             }
             for stick in &mut profile.sticks {
-                stick.brightness = stick.brightness.min(100);
-                stick.speed = stick.speed.min(4);
-                if stick.colors.len() < DEFAULT_LED_COUNT {
-                    let fill = stick.colors.first().copied().unwrap_or([0, 180, 255]);
-                    stick.colors.resize(DEFAULT_LED_COUNT, fill);
-                }
+                normalize_stick(stick);
             }
+            normalize_stick(&mut profile.mobo);
         }
+    }
+}
+
+fn normalize_stick(stick: &mut StickConfig) {
+    stick.brightness = stick.brightness.min(100);
+    stick.speed = stick.speed.min(4);
+    if stick.colors.len() < DEFAULT_LED_COUNT {
+        let fill = stick.colors.first().copied().unwrap_or([0, 180, 255]);
+        stick.colors.resize(DEFAULT_LED_COUNT, fill);
     }
 }
 

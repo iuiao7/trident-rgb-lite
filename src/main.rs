@@ -38,6 +38,10 @@ struct Cli {
     #[arg(long, num_args = 2, value_names = ["STICK", "MODE_ID"])]
     test_mode: Option<Vec<String>>,
 
+    /// Test ASUS Aura USB mainboard & ARGB Static color: --test-mobo <r> <g> <b>
+    #[arg(long, num_args = 3, value_names = ["R", "G", "B"])]
+    test_mobo: Option<Vec<String>>,
+
     /// Apply saved configuration silently (used by Windows logon auto-start).
     #[arg(long)]
     apply_silent: bool,
@@ -126,6 +130,7 @@ fn run_apply_silent() -> Result<(), String> {
         8,
         Duration::from_millis(1500),
     );
+    let _ = startup::apply_mobo_saved(&cfg);
     if !cfg.startup_exit_after_apply {
         tray::run_tray_loop()?;
     }
@@ -135,7 +140,7 @@ fn run_apply_silent() -> Result<(), String> {
 fn main() {
     let cli = Cli::parse();
 
-    if cli.probe || cli.test_color.is_some() || cli.test_mode.is_some() {
+    if cli.probe || cli.test_color.is_some() || cli.test_mode.is_some() || cli.test_mobo.is_some() {
         attach_parent_console_if_present();
     }
 
@@ -172,6 +177,17 @@ fn main() {
         let stick: usize = args[0].parse().unwrap_or(0);
         let mode_id: u8 = args[1].parse().unwrap_or(5);
         if let Err(err) = probe::run_test_mode(stick, mode_id) {
+            eprintln!("ERROR: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if let Some(args) = cli.test_mobo {
+        let r: u8 = args[0].parse().unwrap_or(0);
+        let g: u8 = args[1].parse().unwrap_or(0);
+        let b: u8 = args[2].parse().unwrap_or(0);
+        if let Err(err) = probe::run_test_mobo(r, g, b) {
             eprintln!("ERROR: {err}");
             std::process::exit(1);
         }

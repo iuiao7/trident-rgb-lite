@@ -6,6 +6,8 @@ use std::process::Command;
 use std::time::Duration;
 
 use crate::app_state::AppState;
+use crate::aura_usb::controller::open_live_aura;
+use crate::aura_usb::AuraError;
 use crate::config::AppConfig;
 use crate::ene::controller::EneController;
 use crate::ene::registers::ChannelOrder;
@@ -214,6 +216,15 @@ fn apply_once<T: SmbusTransport>(
         EneController::apply_stick(bus, stick, &cmd, order)?;
     }
     Ok(sticks.len())
+}
+
+/// Applies the saved motherboard & ARGB configuration via ASUS Aura USB HID.
+pub fn apply_mobo_saved(cfg: &AppConfig) -> Result<usize, AuraError> {
+    let mut aura = open_live_aura()?;
+    let state = AppState::new(cfg.clone());
+    let cmd = state.build_mobo_apply_command();
+    aura.apply_uniform(&cmd)?;
+    Ok(aura.channels.len())
 }
 
 #[cfg(test)]

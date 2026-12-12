@@ -245,6 +245,7 @@ fn apply_saved_to_hardware() {
             Duration::from_millis(250),
         );
     }
+    let _ = startup::apply_mobo_saved(&cfg);
 }
 
 fn handle_tray_profile_switch(profile_idx: usize) {

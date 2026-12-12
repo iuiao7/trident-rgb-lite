@@ -7,7 +7,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, RichText, Vec2};
 
-use crate::app_state::AppState;
+use crate::app_state::{AppState, TargetDevice};
+use crate::aura_usb::controller::{open_live_aura, AuraMainboardController, HidapiAuraTransport};
 use crate::config::{AppConfig, PROFILE_COUNT};
 use crate::ene::controller::{EneController, EneDeviceInfo};
 use crate::ene::registers::{EneDirection, EneMode, VERIFIED_CHANNEL_ORDER};
@@ -33,6 +34,8 @@ struct TridentUiApp {
     bus: Option<PawnIoSmbus>,
     sticks: Vec<EneDeviceInfo>,
     hw_status: String,
+    aura: Option<AuraMainboardController<HidapiAuraTransport>>,
+    mobo_status: String,
     selected_led: usize,
     hex_input: String,
     last_message: Option<String>,
@@ -77,7 +80,15 @@ impl TridentUiApp {
             Err(e) => (None, Vec::new(), e.user_message_zh().to_string()),
         };
 
-        let first_color = state.effective_stick_config(0).colors[0];
+        let (aura, mobo_status) = match open_live_aura() {
+            Ok(ctrl) => {
+                let status = format!("主板 Aura 已连接 ({} 个通道)", ctrl.channels.len());
+                (Some(ctrl), status)
+            }
+            Err(e) => (None, e.user_message_zh().to_string()),
+        };
+
+        let first_color = state.effective_selected_config().colors[0];
         let hex_input = format_hex(first_color);
 
         Self {
@@ -87,6 +98,8 @@ impl TridentUiApp {
             bus,
             sticks,
             hw_status,
+            aura,
+            mobo_status,
             selected_led: 0,
             hex_input,
             last_message: None,
@@ -112,23 +125,33 @@ impl TridentUiApp {
     }
 
     fn sync_hex_from_selected_led(&mut self) {
-        let stick = self.state.effective_stick_config(self.state.selected_stick);
+        let stick = self.state.effective_selected_config();
         let c = stick.colors.get(self.selected_led).copied().unwrap_or(stick.colors[0]);
         self.hex_input = format_hex(c);
     }
 
     fn push_preview_to_hardware(&mut self) {
-        let Some(ref mut bus) = self.bus else {
-            return;
-        };
-        for (idx, stick) in self.sticks.iter().enumerate() {
-            let cmd = self.state.build_apply_command(idx);
-            if let Err(e) = EneController::apply_stick(bus, stick, &cmd, VERIFIED_CHANNEL_ORDER) {
-                self.last_message = Some(format!("下发失败: {}", e.user_message_zh()));
-                return;
+        let mut errors = Vec::new();
+        if let Some(ref mut bus) = self.bus {
+            for (idx, stick) in self.sticks.iter().enumerate() {
+                let cmd = self.state.build_apply_command(idx);
+                if let Err(e) = EneController::apply_stick(bus, stick, &cmd, VERIFIED_CHANNEL_ORDER) {
+                    errors.push(format!("内存下发失败: {}", e.user_message_zh()));
+                    break;
+                }
             }
         }
-        self.last_message = None;
+        if let Some(ref mut aura) = self.aura {
+            let mobo_cmd = self.state.build_mobo_apply_command();
+            if let Err(e) = aura.apply_uniform(&mobo_cmd) {
+                errors.push(format!("主板下发失败: {}", e.user_message_zh()));
+            }
+        }
+        self.last_message = if errors.is_empty() {
+            None
+        } else {
+            Some(errors.join(" | "))
+        };
     }
 
     fn save_and_apply(&mut self) {
@@ -212,22 +235,39 @@ impl TridentUiApp {
         });
 
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            let dot_color = if self.sticks.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            let ram_dot = if self.sticks.is_empty() {
                 Color32::from_rgb(235, 140, 60)
             } else {
                 Color32::from_rgb(80, 215, 130)
             };
-            ui.colored_label(dot_color, "●");
+            ui.colored_label(ram_dot, "●");
             ui.label(RichText::new(&self.hw_status).small());
+
+            ui.separator();
+
+            let mobo_dot = if self.aura.is_some() {
+                Color32::from_rgb(80, 215, 130)
+            } else {
+                Color32::from_rgb(235, 140, 60)
+            };
+            ui.colored_label(mobo_dot, "●");
+            ui.label(RichText::new(&self.mobo_status).small());
         });
     }
 
     fn render_stick_selector(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let mut sync = self.state.active_profile().sync_sticks;
             if ui.checkbox(&mut sync, "同步两条内存").changed() {
                 self.state.set_sync_sticks(sync);
+                self.sync_hex_from_selected_led();
+                self.state.mark_edited(Instant::now());
+            }
+
+            let mut sync_mobo = self.state.active_profile().sync_mobo;
+            if ui.checkbox(&mut sync_mobo, "同步主板与 ARGB").changed() {
+                self.state.set_sync_mobo(sync_mobo);
                 self.sync_hex_from_selected_led();
                 self.state.mark_edited(Instant::now());
             }
@@ -238,32 +278,48 @@ impl TridentUiApp {
             for (idx, title) in stick_labels.iter().enumerate() {
                 let enabled = !sync || idx == 0;
                 ui.add_enabled_ui(enabled, |ui| {
-                    let selected = if sync { idx == 0 } else { self.state.selected_stick == idx };
+                    let selected = self.state.selected_target == TargetDevice::Stick(idx)
+                        || (sync && idx == 0 && matches!(self.state.selected_target, TargetDevice::Stick(_)));
                     if ui.selectable_label(selected, *title).clicked() {
                         self.state.selected_stick = idx;
+                        self.state.selected_target = TargetDevice::Stick(idx);
                         self.sync_hex_from_selected_led();
                     }
                 });
             }
+
+            ui.add_enabled_ui(!sync_mobo, |ui| {
+                let selected = self.state.selected_target == TargetDevice::Motherboard;
+                if ui.selectable_label(selected, "主板 & ARGB").clicked() {
+                    self.state.selected_target = TargetDevice::Motherboard;
+                    self.selected_led = 0;
+                    self.sync_hex_from_selected_led();
+                }
+            });
         });
     }
 
     fn render_controls(&mut self, ui: &mut egui::Ui) {
-        let supports_mode_14 = self
-            .sticks
-            .get(self.state.selected_stick)
-            .map(|s| s.supports_mode_14)
-            .unwrap_or(false);
+        let is_mobo = self.state.selected_target == TargetDevice::Motherboard;
+        let supports_mode_14 = !is_mobo
+            && self
+                .sticks
+                .get(self.state.selected_stick)
+                .map(|s| s.supports_mode_14)
+                .unwrap_or(false);
 
         ui.columns(2, |cols| {
             // Left column: lighting mode list
             cols[0].group(|ui| {
                 ui.heading("灯光效果");
                 ui.add_space(4.0);
-                let current_mode = self.state.effective_stick_config(self.state.selected_stick).mode;
+                let current_mode = self.state.effective_selected_config().mode;
                 egui::ScrollArea::vertical().max_height(310.0).show(ui, |ui| {
                     for &mode in EneMode::ALL_UI_MODES {
                         if mode == EneMode::DoubleFade && !supports_mode_14 {
+                            continue;
+                        }
+                        if is_mobo && mode == EneMode::Direct {
                             continue;
                         }
                         if ui
@@ -280,46 +336,57 @@ impl TridentUiApp {
 
             // Right column: LED strip + color + speed/brightness/direction
             cols[1].group(|ui| {
-                let led_count = self
-                    .sticks
-                    .get(self.state.selected_stick)
-                    .map(|s| s.led_count as usize)
-                    .unwrap_or(8);
+                let led_count = if is_mobo {
+                    1
+                } else {
+                    self.sticks
+                        .get(self.state.selected_stick)
+                        .map(|s| s.led_count as usize)
+                        .unwrap_or(8)
+                };
 
-                let active = self.state.effective_stick_config(self.state.selected_stick).clone();
+                let active = self.state.effective_selected_config().clone();
 
-                ui.heading("灯珠与颜色");
+                ui.heading(if is_mobo { "主板与 ARGB 颜色" } else { "灯珠与颜色" });
                 ui.add_space(4.0);
 
-                // Interactive LED strip preview
-                ui.horizontal_wrapped(|ui| {
-                    for led in 0..led_count {
-                        let [r, g, b] = active.colors.get(led).copied().unwrap_or([0, 180, 255]);
-                        let is_sel = active.sync_leds_to_first || self.selected_led == led;
-                        let btn = egui::Button::new(format!("{}", led + 1))
-                            .fill(Color32::from_rgb(r, g, b))
-                            .stroke(if is_sel {
-                                egui::Stroke::new(2.0, Color32::WHITE)
-                            } else {
-                                egui::Stroke::new(1.0, Color32::from_gray(70))
-                            })
-                            .min_size(Vec2::new(30.0, 26.0));
-                        if ui.add(btn).clicked() {
-                            self.selected_led = led;
-                            self.sync_hex_from_selected_led();
+                if is_mobo {
+                    ui.label(
+                        RichText::new("统一设置主板板载灯区与机箱 ARGB 接口")
+                            .small()
+                            .color(Color32::from_gray(165)),
+                    );
+                } else {
+                    // Interactive LED strip preview
+                    ui.horizontal_wrapped(|ui| {
+                        for led in 0..led_count {
+                            let [r, g, b] = active.colors.get(led).copied().unwrap_or([0, 180, 255]);
+                            let is_sel = active.sync_leds_to_first || self.selected_led == led;
+                            let btn = egui::Button::new(format!("{}", led + 1))
+                                .fill(Color32::from_rgb(r, g, b))
+                                .stroke(if is_sel {
+                                    egui::Stroke::new(2.0, Color32::WHITE)
+                                } else {
+                                    egui::Stroke::new(1.0, Color32::from_gray(70))
+                                })
+                                .min_size(Vec2::new(30.0, 26.0));
+                            if ui.add(btn).clicked() {
+                                self.selected_led = led;
+                                self.sync_hex_from_selected_led();
+                            }
                         }
-                    }
-                });
+                    });
 
-                let mut sync_leds = active.sync_leds_to_first;
-                if ui.checkbox(&mut sync_leds, "同步所有灯珠").changed() {
-                    let s = self.state.active_stick_mut();
-                    s.sync_leds_to_first = sync_leds;
-                    if sync_leds {
-                        let c = s.colors.get(self.selected_led).copied().unwrap_or(s.colors[0]);
-                        s.colors.fill(c);
+                    let mut sync_leds = active.sync_leds_to_first;
+                    if ui.checkbox(&mut sync_leds, "同步所有灯珠").changed() {
+                        let s = self.state.active_stick_mut();
+                        s.sync_leds_to_first = sync_leds;
+                        if sync_leds {
+                            let c = s.colors.get(self.selected_led).copied().unwrap_or(s.colors[0]);
+                            s.colors.fill(c);
+                        }
+                        self.state.mark_edited(Instant::now());
                     }
-                    self.state.mark_edited(Instant::now());
                 }
 
                 ui.separator();
@@ -404,7 +471,7 @@ impl TridentUiApp {
                     );
                 }
 
-                ui.add_enabled_ui(active.mode.uses_speed(), |ui| {
+                ui.add_enabled_ui(!is_mobo && active.mode.uses_speed(), |ui| {
                     // UI displays 1 (慢) .. 5 (快), mapped to ENE register 4 .. 0.
                     let mut ui_speed = 5u8.saturating_sub(active.speed.min(4)).clamp(1, 5);
                     if ui.add(egui::Slider::new(&mut ui_speed, 1..=5).text("速度")).changed() {
@@ -413,7 +480,7 @@ impl TridentUiApp {
                     }
                 });
 
-                ui.add_enabled_ui(active.mode.uses_direction(), |ui| {
+                ui.add_enabled_ui(!is_mobo && active.mode.uses_direction(), |ui| {
                     ui.horizontal(|ui| {
                         ui.label("方向:");
                         let mut dir = active.direction;

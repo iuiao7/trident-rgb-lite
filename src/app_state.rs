@@ -9,12 +9,20 @@ use crate::ene::registers::EneMode;
 
 pub const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(80);
 
+/// Which device tab is currently selected in the editor UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetDevice {
+    Stick(usize),
+    Motherboard,
+}
+
 /// Holds saved vs draft configuration state for the UI and tray menu.
 #[derive(Debug, Clone)]
 pub struct AppState {
     pub saved: AppConfig,
     pub draft: AppConfig,
     pub selected_stick: usize,
+    pub selected_target: TargetDevice,
     pub dirty: bool,
     pub debounce_deadline: Option<Instant>,
 }
@@ -27,6 +35,7 @@ impl AppState {
             draft: saved.clone(),
             saved,
             selected_stick: 0,
+            selected_target: TargetDevice::Stick(0),
             dirty: false,
             debounce_deadline: None,
         }
@@ -61,8 +70,19 @@ impl AppState {
     /// Updates `sync_sticks` for the active profile while keeping stick 1's data intact until saved.
     pub fn set_sync_sticks(&mut self, sync: bool) {
         self.active_profile_mut().sync_sticks = sync;
-        if sync {
+        if sync && matches!(self.selected_target, TargetDevice::Stick(_)) {
             self.selected_stick = 0;
+            self.selected_target = TargetDevice::Stick(0);
+        }
+        self.dirty = true;
+    }
+
+    /// Updates `sync_mobo` for the active profile while keeping independent `mobo` data intact.
+    pub fn set_sync_mobo(&mut self, sync: bool) {
+        self.active_profile_mut().sync_mobo = sync;
+        if sync && self.selected_target == TargetDevice::Motherboard {
+            self.selected_stick = 0;
+            self.selected_target = TargetDevice::Stick(0);
         }
         self.dirty = true;
     }
@@ -134,18 +154,42 @@ impl AppState {
         }
     }
 
-    /// Returns a mutable reference to the currently edited stick (`0` when `sync_sticks`).
-    pub fn active_stick_mut(&mut self) -> &mut StickConfig {
-        let idx = if self.active_profile().sync_sticks {
-            0
+    /// Returns the effective [`StickConfig`] for the motherboard & ARGB headers.
+    pub fn effective_mobo_config(&self) -> &StickConfig {
+        let profile = self.active_profile();
+        if profile.sync_mobo {
+            &profile.sticks[0]
         } else {
-            self.selected_stick
-        };
-        let profile = self.active_profile_mut();
-        if idx >= profile.sticks.len() {
-            profile.sticks.resize_with(idx + 1, StickConfig::default);
+            &profile.mobo
         }
-        &mut profile.sticks[idx]
+    }
+
+    /// Returns the effective [`StickConfig`] for the currently selected editor tab.
+    pub fn effective_selected_config(&self) -> &StickConfig {
+        match self.selected_target {
+            TargetDevice::Stick(idx) => self.effective_stick_config(idx),
+            TargetDevice::Motherboard => self.effective_mobo_config(),
+        }
+    }
+
+    /// Returns a mutable reference to the currently edited target (stick or motherboard).
+    pub fn active_stick_mut(&mut self) -> &mut StickConfig {
+        let target = self.selected_target;
+        let sync_sticks = self.active_profile().sync_sticks;
+        let sync_mobo = self.active_profile().sync_mobo;
+
+        match target {
+            TargetDevice::Motherboard if !sync_mobo => &mut self.active_profile_mut().mobo,
+            TargetDevice::Motherboard => &mut self.active_profile_mut().sticks[0],
+            TargetDevice::Stick(_) => {
+                let idx = if sync_sticks { 0 } else { self.selected_stick };
+                let profile = self.active_profile_mut();
+                if idx >= profile.sticks.len() {
+                    profile.sticks.resize_with(idx + 1, StickConfig::default);
+                }
+                &mut profile.sticks[idx]
+            }
+        }
     }
 
     /// Marks `draft` dirty and schedules a debounced hardware preview `80ms` from `now`.
@@ -167,6 +211,15 @@ impl AppState {
 
     /// Converts the effective config for `stick_idx` into a hardware [`StickApplyCommand`].
     pub fn build_apply_command(&self, stick_idx: usize) -> StickApplyCommand {
+        self.to_command(self.effective_stick_config(stick_idx))
+    }
+
+    /// Converts the effective motherboard config into a hardware [`StickApplyCommand`].
+    pub fn build_mobo_apply_command(&self) -> StickApplyCommand {
+        self.to_command(self.effective_mobo_config())
+    }
+
+    fn to_command(&self, s: &StickConfig) -> StickApplyCommand {
         if self.draft.led_off {
             return StickApplyCommand {
                 mode: EneMode::Off,
@@ -176,7 +229,6 @@ impl AppState {
                 direction: crate::ene::registers::EneDirection::Forward,
             };
         }
-        let s = self.effective_stick_config(stick_idx);
         StickApplyCommand {
             mode: s.mode,
             colors: s.colors.clone(),
@@ -261,5 +313,28 @@ mod tests {
         assert_eq!(state.draft.profiles[0].sticks[0].colors[0], [255, 0, 0]);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_mobo_sync_follows_stick0_or_uses_independent_mobo_config() {
+        let mut cfg = AppConfig::default();
+        cfg.profiles[0].sticks[0].mode = EneMode::Static;
+        cfg.profiles[0].sticks[0].colors[0] = [10, 20, 30];
+        cfg.profiles[0].mobo.mode = EneMode::Breathing;
+        cfg.profiles[0].mobo.colors[0] = [200, 100, 50];
+        let mut state = AppState::new(cfg);
+
+        // Default sync_mobo == true follows stick 0
+        assert!(state.active_profile().sync_mobo);
+        assert_eq!(state.build_mobo_apply_command().colors[0], [10, 20, 30]);
+
+        // Disabling sync_mobo exposes independent mobo config
+        state.set_sync_mobo(false);
+        assert_eq!(state.build_mobo_apply_command().mode, EneMode::Breathing);
+        assert_eq!(state.build_mobo_apply_command().colors[0], [200, 100, 50]);
+
+        // Global led_off overrides mobo too
+        state.toggle_led_off();
+        assert_eq!(state.build_mobo_apply_command().mode, EneMode::Off);
     }
 }
