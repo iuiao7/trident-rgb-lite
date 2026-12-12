@@ -6,3 +6,4 @@
 
 pub mod ene;
 pub mod hal;
+pub mod probe;

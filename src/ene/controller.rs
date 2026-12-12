@@ -71,14 +71,19 @@ impl EneController {
             Self::remap_unassigned_sticks(bus, port)?;
 
             for &addr in ENE_DRAM_CANDIDATE_ADDRS {
-                if !Self::test_ene_signature(bus, port, addr) {
+                if bus.read_byte(port, addr).is_err() {
                     continue;
                 }
-                if Self::is_micron_skip(bus, port, addr)? {
+                if Self::is_micron_skip(bus, port, addr).unwrap_or(true) {
                     continue;
                 }
-                let device_name = Self::read_device_name(bus, port, addr)?;
-                let is_dram = device_name.contains("DIMM_LED") || device_name.contains("AUDA");
+                let Ok(device_name) = Self::read_device_name(bus, port, addr) else {
+                    continue;
+                };
+                // DDR5 ENE sticks (e.g. AUDA0-E6K5-0101) report their name at 0x1000
+                // even when 0x00A0..0x00AF do not contain 0x00..0x0F.
+                let is_dram =
+                    device_name.starts_with("DIMM_LED") || device_name.starts_with("AUDA");
                 if !is_dram {
                     continue;
                 }
@@ -120,18 +125,14 @@ impl EneController {
     fn remap_unassigned_sticks<T: SmbusTransport>(bus: &mut T, port: u8) -> Result<(), HalError> {
         let mut candidate_idx = 0usize;
         for slot in 0u8..8 {
-            if bus.read_byte(port, ENE_DRAM_REMAP_ADDR).is_err()
-                && bus.quick_write(port, ENE_DRAM_REMAP_ADDR).is_err()
-            {
+            if bus.read_byte(port, ENE_DRAM_REMAP_ADDR).is_err() {
                 break;
             }
 
             while candidate_idx < ENE_DRAM_CANDIDATE_ADDRS.len() {
                 let candidate = ENE_DRAM_CANDIDATE_ADDRS[candidate_idx];
                 candidate_idx += 1;
-                if bus.read_byte(port, candidate).is_err()
-                    && bus.quick_write(port, candidate).is_err()
-                {
+                if bus.read_byte(port, candidate).is_err() {
                     Self::write_register(bus, port, ENE_DRAM_REMAP_ADDR, ENE_REG_SLOT_INDEX, slot)?;
                     Self::write_register(
                         bus,
@@ -145,19 +146,6 @@ impl EneController {
             }
         }
         Ok(())
-    }
-
-    fn test_ene_signature<T: SmbusTransport>(bus: &mut T, port: u8, addr: u8) -> bool {
-        if bus.read_byte(port, addr).is_err() && bus.quick_write(port, addr).is_err() {
-            return false;
-        }
-        for offset in 0..16u16 {
-            match Self::read_register(bus, port, addr, 0x00A0 + offset) {
-                Ok(val) if val == offset as u8 => {}
-                _ => return false,
-            }
-        }
-        true
     }
 
     fn is_micron_skip<T: SmbusTransport>(
@@ -454,7 +442,24 @@ mod tests {
         assert_eq!(found[1].addr, 0x71);
         assert_eq!(found[0].led_count, 8);
         assert!(found[0].is_v2_layout);
+        // Never touch DDR5 SPD/PMIC addresses 0x50..=0x57
         assert!(!bus.touched_addrs.iter().any(|(_, a)| (0x50..=0x57).contains(a)));
+    }
+
+    #[test]
+    fn test_discover_ddr5_auda0_without_0xa0_sequence() {
+        let mut bus = MockSmbus::default();
+        let mut ddr5 = MockSmbus::make_ene_regs("AUDA0-E6K5-0101", 8);
+        ddr5.insert(0x00A0, 0xFE);
+        ddr5.insert(0x00A1, 0x90);
+        bus.devices.insert((0, 0x71), ddr5.clone());
+        bus.devices.insert((0, 0x73), ddr5);
+
+        let found = EneController::discover(&mut bus, &[0]).unwrap();
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].addr, 0x71);
+        assert_eq!(found[1].addr, 0x73);
+        assert_eq!(found[0].led_count, 8);
     }
 
     #[test]

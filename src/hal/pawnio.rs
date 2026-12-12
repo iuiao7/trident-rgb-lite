@@ -211,7 +211,9 @@ fn map_hresult(hr: i32, context: &str) -> HalError {
         0x8007_00AA | 0x8007_0079 | 0x8000_0011 | 0x9000_0011 | 0xC000_00B5 | 0xD000_00B5 => {
             HalError::BusBusy
         }
-        0x8007_0037 | 0x8007_0490 | 0xC000_000E | 0xD000_000E => HalError::NoResponse,
+        0x8007_0037 | 0x8007_01B1 | 0x8007_0490 | 0xC000_000E | 0xD000_000E => {
+            HalError::NoResponse
+        }
         _ => HalError::IoFailed(format!("{context}: HRESULT 0x{code:08X}")),
     }
 }
@@ -316,6 +318,63 @@ impl PawnIoSmbus {
             io_base: out[1],
             pci_ids: out[2],
         })
+    }
+
+    /// Queries the currently selected PIIX4 SMBus port (`-1` = read without changing).
+    pub fn current_port(&self) -> Result<u64, HalError> {
+        let _mutex = NamedMutexGuard::acquire()?;
+        let out = self.execute("ioctl_piix4_port_sel", &[(-1i64) as u64], 1)?;
+        Ok(out.first().copied().unwrap_or(0))
+    }
+
+    /// Forces PIIX4 port selection back to `port` (useful if a prior crashed run left it on port 3/4).
+    pub fn select_port(&self, port: u8) -> Result<u64, HalError> {
+        let _mutex = NamedMutexGuard::acquire()?;
+        let out = self.execute("ioctl_piix4_port_sel", &[port as u64], 1)?;
+        Ok(out.first().copied().unwrap_or(0))
+    }
+
+    /// Returns low-level mutex and `ioctl_piix4_port_sel(-1)` raw HRESULT diagnostics.
+    pub fn diagnose_bus(&self) -> String {
+        let name: Vec<u16> = "Global\\Access_SMBUS.HTP.Method\0".encode_utf16().collect();
+        let handle = match unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) } {
+            Ok(h) => h,
+            Err(e) => return format!("CreateMutexW failed: {e}"),
+        };
+        let wait = unsafe { WaitForSingleObject(handle, 1000) };
+        if !is_mutex_acquired(wait.0) {
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
+            return format!(
+                "Mutex WaitForSingleObject returned 0x{:08X} (0x102 = WAIT_TIMEOUT, held by another process)",
+                wait.0
+            );
+        }
+
+        let mut out = [0u64; 1];
+        let mut returned = 0usize;
+        let c_name = CString::new("ioctl_piix4_port_sel").unwrap();
+        let input = [(-1i64) as u64];
+        let hr = unsafe {
+            (self.api.execute)(
+                self.handle,
+                c_name.as_ptr(),
+                input.as_ptr(),
+                1,
+                out.as_mut_ptr(),
+                1,
+                &mut returned,
+            )
+        };
+        unsafe {
+            let _ = ReleaseMutex(handle);
+            let _ = CloseHandle(handle);
+        }
+        format!(
+            "Mutex acquired (wait=0x{:X}), ioctl_piix4_port_sel(-1) hr=0x{:08X}, out={:?}",
+            wait.0, hr as u32, &out[..returned.min(1)]
+        )
     }
 
     /// Acquires the SMBus mutex, selects `port`, runs `op`, and restores the previous port.
