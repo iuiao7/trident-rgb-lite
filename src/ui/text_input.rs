@@ -4,13 +4,14 @@
 use std::ops::Range;
 
 use gpui::{
-    actions, div, fill, point, prelude::*, px, rgba, size, App, Bounds, ClipboardItem, Context,
+    actions, div, fill, point, prelude::*, px, size, App, Bounds, ClipboardItem, Context,
     CursorStyle, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler,
     EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
     SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
 };
 
+use crate::config::UiTheme;
 use super::theme::Palette;
 
 actions!(
@@ -80,6 +81,7 @@ pub struct LineInput {
     enabled: bool,
     text_size: Pixels,
     font_family: SharedString,
+    palette: Palette,
 }
 
 impl EventEmitter<LineInputEvent> for LineInput {}
@@ -118,6 +120,7 @@ impl LineInput {
             enabled: true,
             text_size: px(14.0),
             font_family: "Microsoft YaHei".into(),
+            palette: Palette::for_theme(UiTheme::Obsidian),
         }
     }
 
@@ -139,11 +142,18 @@ impl LineInput {
         cx.notify();
     }
 
-    /// Updates enabled state and synced visual typography parameters.
-    pub fn configure(&mut self, enabled: bool, text_size: Pixels, font_family: SharedString) {
+    /// Updates enabled state and synced visual typography & palette parameters.
+    pub fn configure(
+        &mut self,
+        enabled: bool,
+        text_size: Pixels,
+        font_family: SharedString,
+        palette: Palette,
+    ) {
         self.enabled = enabled;
         self.text_size = text_size;
         self.font_family = font_family;
+        self.palette = palette;
     }
 
     fn cursor_offset(&self) -> usize {
@@ -589,10 +599,11 @@ impl Element for LineTextElement {
         let cursor_idx = if is_placeholder { 0 } else { input.cursor_offset() };
         let marked_range = input.marked_range.clone();
         let style = window.text_style();
+        let p = input.palette;
         let text_color = if !input.enabled || is_placeholder {
-            Palette::text_muted()
+            p.text_muted
         } else {
-            Palette::text_primary()
+            p.text_primary
         };
 
         let base_run = TextRun {
@@ -651,7 +662,7 @@ impl Element for LineTextElement {
                         point(bounds.left() + cursor_x, bounds.top() + px(2.0)),
                         size(px(1.5), (bounds.size.height - px(4.0)).max(px(10.0))),
                     ),
-                    Palette::accent(),
+                    p.accent,
                 )),
             )
         } else {
@@ -661,7 +672,7 @@ impl Element for LineTextElement {
                         point(bounds.left() + line.x_for_index(selected_range.start), bounds.top()),
                         point(bounds.left() + line.x_for_index(selected_range.end), bounds.bottom()),
                     ),
-                    rgba(0x38BDF844),
+                    p.accent_soft,
                 )),
                 None,
             )
@@ -725,12 +736,13 @@ impl Element for LineTextElement {
 impl Render for LineInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus_handle.is_focused(window);
+        let p = self.palette;
         let border_color = if !self.enabled {
-            Palette::hairline()
+            p.hairline
         } else if focused {
-            Palette::accent()
+            p.accent
         } else {
-            Palette::hairline_strong()
+            p.hairline_strong
         };
 
         div()
@@ -743,7 +755,7 @@ impl Render for LineInput {
             .px(px(9.0))
             .py(px(3.0))
             .rounded(px(6.0))
-            .bg(Palette::bg_inset())
+            .bg(p.bg_inset)
             .border_1()
             .border_color(border_color)
             .font_family(self.font_family.clone())

@@ -75,6 +75,38 @@ fn default_font_name() -> String {
     "微软雅黑".to_string()
 }
 
+/// Selectable visual theme presets for the GPUI studio window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum UiTheme {
+    #[default]
+    Obsidian,
+    FrostLight,
+    RogCrimson,
+}
+
+impl UiTheme {
+    /// All selectable UI theme presets in display order.
+    pub const ALL: &'static [UiTheme] = &[UiTheme::Obsidian, UiTheme::FrostLight, UiTheme::RogCrimson];
+
+    /// Simplified Chinese label shown in the settings drawer and titlebar toggle.
+    pub const fn label_zh(self) -> &'static str {
+        match self {
+            UiTheme::Obsidian => "黑曜石",
+            UiTheme::FrostLight => "冰川白",
+            UiTheme::RogCrimson => "曜石红",
+        }
+    }
+
+    /// Returns the next theme preset in cyclic order for quick toggling.
+    pub const fn next(self) -> Self {
+        match self {
+            UiTheme::Obsidian => UiTheme::FrostLight,
+            UiTheme::FrostLight => UiTheme::RogCrimson,
+            UiTheme::RogCrimson => UiTheme::Obsidian,
+        }
+    }
+}
+
 /// Top-level portable configuration stored in `config.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -88,6 +120,8 @@ pub struct AppConfig {
     pub font_size: u8,
     #[serde(default = "default_font_name")]
     pub font_name: String,
+    #[serde(default)]
+    pub theme: UiTheme,
     pub profiles: [ProfileConfig; PROFILE_COUNT],
 }
 
@@ -105,6 +139,7 @@ impl Default for AppConfig {
             minimize_to_tray_on_close: true,
             font_size: default_font_size(),
             font_name: default_font_name(),
+            theme: UiTheme::default(),
             profiles,
         }
     }

@@ -26,7 +26,7 @@ use gpui_platform::application;
 
 use crate::app_state::{AppState, TargetDevice};
 use crate::aura_usb::controller::{open_live_aura, AuraMainboardController, HidapiAuraTransport};
-use crate::config::{AppConfig, PROFILE_COUNT};
+use crate::config::{AppConfig, UiTheme, PROFILE_COUNT};
 use crate::ene::controller::{EneController, EneDeviceInfo};
 use crate::ene::registers::{EneDirection, EneMode, VERIFIED_CHANNEL_ORDER};
 use crate::hal::pawnio::PawnIoSmbus;
@@ -36,8 +36,7 @@ use crate::tray::{notify_tray, UI_WINDOW_TITLE, WM_APP_EXIT};
 
 use self::text_input::{register_text_input_key_bindings, LineInput, LineInputEvent};
 use self::theme::{
-    discover_available_fonts, preload_custom_fonts, rgb_to_hsla, rgba_to_hsla, search_system_fonts,
-    Palette, ThemeScale,
+    discover_available_fonts, preload_custom_fonts, rgb_to_hsla, search_system_fonts, ThemeScale,
 };
 use self::widgets::{
     fraction_to_u8, pill_button, slider_fraction_from_x, slider_row, stage_mobo_card,
@@ -226,10 +225,17 @@ impl TridentUiView {
 
     fn theme_scale(&self) -> ThemeScale {
         ThemeScale::new(
+            self.state.draft.theme,
             &self.state.draft.font_name,
             self.state.draft.font_size,
             &self.system_font_names,
         )
+    }
+
+    fn set_ui_theme(&mut self, theme: UiTheme, cx: &mut Context<Self>) {
+        self.save_global_flags(|c| c.theme = theme);
+        self.last_message = Some(format!("已切换界面主题: {}", theme.label_zh()));
+        cx.notify();
     }
 
     fn reload_if_modified_externally(&mut self, cx: &mut Context<Self>) {
@@ -457,16 +463,18 @@ impl TridentUiView {
     }
 
     fn render_titlebar(&self, scale: &ThemeScale, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = scale.palette;
         let entity = cx.entity();
         let ram_ok = !self.sticks.is_empty();
         let mobo_ok = self.aura.is_some();
+        let theme = self.state.draft.theme;
 
         div()
             .h(px(38.0))
             .px(px(14.0))
-            .bg(Palette::bg_titlebar())
+            .bg(p.bg_titlebar)
             .border_b_1()
-            .border_color(Palette::hairline())
+            .border_color(p.hairline)
             .flex()
             .flex_row()
             .items_center()
@@ -486,7 +494,7 @@ impl TridentUiView {
                         div()
                             .text_size(scale.base())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(Palette::text_primary())
+                            .text_color(p.text_primary)
                             .child("TridentRGB Lite"),
                     ),
             )
@@ -498,7 +506,24 @@ impl TridentUiView {
                     .gap(px(6.0))
                     .child(titlebar_telemetry_dot(ram_ok, "内存", scale))
                     .child(titlebar_telemetry_dot(mobo_ok, "主板", scale))
-                    .child(div().w(px(1.0)).h(px(14.0)).mx(px(2.0)).bg(Palette::hairline()))
+                    .child(div().w(px(1.0)).h(px(14.0)).mx(px(2.0)).bg(p.hairline))
+                    .child({
+                        let view = entity.clone();
+                        pill_button(
+                            "btn-cycle-theme",
+                            format!("◐ {}", theme.label_zh()),
+                            PillTone::Ghost,
+                            true,
+                            scale.xs(),
+                            p,
+                            move |_, cx| {
+                                view.update(cx, |this, cx| {
+                                    let next = this.state.draft.theme.next();
+                                    this.set_ui_theme(next, cx);
+                                });
+                            },
+                        )
+                    })
                     .child({
                         let view = entity;
                         pill_button(
@@ -511,6 +536,7 @@ impl TridentUiView {
                             },
                             true,
                             scale.xs(),
+                            p,
                             move |_, cx| {
                                 view.update(cx, |this, cx| {
                                     this.settings_open = !this.settings_open;
@@ -529,9 +555,9 @@ impl TridentUiView {
                             .items_center()
                             .justify_center()
                             .text_size(scale.sm())
-                            .text_color(Palette::text_secondary())
+                            .text_color(p.text_secondary)
                             .cursor_pointer()
-                            .hover(|s| s.bg(Palette::bg_control_hover()))
+                            .hover(move |s| s.bg(p.bg_control_hover))
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.minimize_window();
                             })
@@ -547,11 +573,9 @@ impl TridentUiView {
                             .items_center()
                             .justify_center()
                             .text_size(scale.sm())
-                            .text_color(Palette::text_secondary())
+                            .text_color(p.text_secondary)
                             .cursor_pointer()
-                            .hover(|s| {
-                                s.bg(Palette::danger_soft()).text_color(Palette::danger())
-                            })
+                            .hover(move |s| s.bg(p.danger_soft).text_color(p.danger))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, window, _| {
@@ -565,6 +589,7 @@ impl TridentUiView {
     }
 
     fn render_profile_bar(&self, scale: &ThemeScale, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = scale.palette;
         let led_off = self.state.draft.led_off;
         let active_profile = self.state.draft.active_profile;
         let entity = cx.entity();
@@ -576,7 +601,7 @@ impl TridentUiView {
             .px(px(16.0))
             .py(px(8.0))
             .border_b_1()
-            .border_color(Palette::hairline())
+            .border_color(p.hairline)
             .child(
                 div()
                     .flex()
@@ -592,9 +617,9 @@ impl TridentUiView {
                             .gap(px(4.0))
                             .p(px(3.0))
                             .rounded(px(8.0))
-                            .bg(Palette::bg_inset())
+                            .bg(p.bg_inset)
                             .border_1()
-                            .border_color(Palette::hairline())
+                            .border_color(p.hairline)
                             .children((0..PROFILE_COUNT).map(|idx| {
                                 let selected = !led_off && active_profile == idx;
                                 let view = entity.clone();
@@ -608,6 +633,7 @@ impl TridentUiView {
                                     },
                                     true,
                                     scale.sm(),
+                                    p,
                                     move |_, cx| {
                                         view.update(cx, |this, cx| {
                                             this.state.select_profile(idx);
@@ -639,6 +665,7 @@ impl TridentUiView {
                             },
                             true,
                             scale.sm(),
+                            p,
                             move |_, cx| {
                                 view.update(cx, |this, cx| {
                                     this.state.toggle_led_off();
@@ -658,11 +685,11 @@ impl TridentUiView {
                         .px(px(10.0))
                         .py(px(4.0))
                         .rounded(px(6.0))
-                        .bg(Palette::danger_soft())
+                        .bg(p.danger_soft)
                         .border_1()
-                        .border_color(Palette::danger())
+                        .border_color(p.danger)
                         .text_size(scale.xs())
-                        .text_color(Palette::danger())
+                        .text_color(p.danger)
                         .child(format!(
                             "⚠ 内存灯光通道未就绪（{}），请确认以管理员身份从 dist 目录启动。",
                             self.hw_status
@@ -719,7 +746,7 @@ impl TridentUiView {
             .px(px(16.0))
             .py(px(10.0))
             .border_b_1()
-            .border_color(Palette::hairline())
+            .border_color(scale.palette.hairline)
             .child({
                 let view = entity.clone();
                 stage_ram_card(
@@ -820,6 +847,7 @@ impl TridentUiView {
         let current_mode = self.state.effective_selected_config().mode;
         let entity = cx.entity();
 
+        let p = scale.palette;
         div()
             .w(px(210.0))
             .min_h_0()
@@ -828,13 +856,13 @@ impl TridentUiView {
             .px(px(12.0))
             .py(px(10.0))
             .border_r_1()
-            .border_color(Palette::hairline())
+            .border_color(p.hairline)
             .child(
                 div()
                     .pb(px(7.0))
                     .text_size(scale.xs())
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(Palette::text_muted())
+                    .text_color(p.text_muted)
                     .child("灯效模式"),
             )
             .child(
@@ -874,15 +902,15 @@ impl TridentUiView {
                                             .rounded(px(6.0))
                                             .cursor_pointer()
                                             .bg(if selected {
-                                                Palette::bg_elevated()
+                                                p.bg_elevated
                                             } else {
                                                 gpui::transparent_black()
                                             })
-                                            .hover(|s| {
+                                            .hover(move |s| {
                                                 if selected {
                                                     s
                                                 } else {
-                                                    s.bg(Palette::bg_control())
+                                                    s.bg(p.bg_control)
                                                 }
                                             })
                                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
@@ -899,7 +927,7 @@ impl TridentUiView {
                                                     .h(px(13.0))
                                                     .rounded_full()
                                                     .bg(if selected {
-                                                        Palette::accent()
+                                                        p.accent
                                                     } else {
                                                         gpui::transparent_black()
                                                     }),
@@ -913,9 +941,9 @@ impl TridentUiView {
                                                         gpui::FontWeight::NORMAL
                                                     })
                                                     .text_color(if selected {
-                                                        Palette::text_primary()
+                                                        p.text_primary
                                                     } else {
-                                                        Palette::text_secondary()
+                                                        p.text_secondary
                                                     })
                                                     .child(mode.label_zh()),
                                             )
@@ -928,6 +956,7 @@ impl TridentUiView {
                             "mode-scrollbar",
                             self.mode_scroll_handle.clone(),
                             self.slider_bounds.mode_scroll.clone(),
+                            p,
                             move |ev, bounds, _, cx| {
                                 view.update(cx, |this, cx| {
                                     this.active_drag.set(Some((ActiveSlider::ModeScroll, bounds)));
@@ -971,10 +1000,11 @@ impl TridentUiView {
             TargetDevice::Stick(_) => "内存条 2 (右) · 灯珠调色",
         };
 
+        let p = scale.palette;
         let hex_size = scale.sm();
         let hex_font = scale.font_family.clone();
         self.hex_input.update(cx, |input, _| {
-            input.configure(custom_colors, hex_size, hex_font);
+            input.configure(custom_colors, hex_size, hex_font, p);
         });
 
         let entity = cx.entity();
@@ -1003,7 +1033,7 @@ impl TridentUiView {
                         div()
                             .text_size(scale.heading())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(Palette::text_primary())
+                            .text_color(p.text_primary)
                             .child(target_heading),
                     )
                     .when(!is_mobo, |d| {
@@ -1042,11 +1072,11 @@ impl TridentUiView {
                     .px(px(10.0))
                     .py(px(7.0))
                     .rounded(px(6.0))
-                    .bg(Palette::bg_inset())
+                    .bg(p.bg_inset)
                     .border_1()
-                    .border_color(Palette::hairline())
+                    .border_color(p.hairline)
                     .text_size(scale.sm())
-                    .text_color(Palette::text_secondary())
+                    .text_color(p.text_secondary)
                     .child("统一调节主板板载灯区与机箱 5V ARGB 接口颜色及亮度")
             } else {
                 let view = entity.clone();
@@ -1098,9 +1128,9 @@ impl TridentUiView {
                                                 .bg(rgb_to_hsla(sw))
                                                 .border_2()
                                                 .border_color(if active_swatch {
-                                                    gpui::white().into()
+                                                    p.led_selection_border
                                                 } else {
-                                                    Palette::hairline_strong()
+                                                    p.hairline_strong
                                                 })
                                                 .when(custom_colors, |d| {
                                                     d.cursor_pointer().on_mouse_down(
@@ -1131,7 +1161,7 @@ impl TridentUiView {
                                             .rounded(px(5.0))
                                             .bg(rgb_to_hsla(color))
                                             .border_1()
-                                            .border_color(Palette::hairline_strong()),
+                                            .border_color(p.hairline_strong),
                                     )
                                     .child(self.hex_input.clone()),
                             ),
@@ -1151,7 +1181,7 @@ impl TridentUiView {
                                 value_text: format!("{val}"),
                                 fraction: f32::from(val) / 255.0,
                                 fill_color: fill_hsla,
-                                track_gradient: Some((Palette::bg_inset(), fill_hsla)),
+                                track_gradient: Some((p.bg_inset, fill_hsla)),
                                 enabled: custom_colors,
                                 scale,
                                 bounds_slot: self.slider_bounds.rgb[ch_idx].clone(),
@@ -1167,7 +1197,7 @@ impl TridentUiView {
                     })),
             )
             // Hairline divider before optical dynamics
-            .child(div().h(px(1.0)).w_full().bg(Palette::hairline()))
+            .child(div().h(px(1.0)).w_full().bg(p.hairline))
             .child(
                 div()
                     .flex()
@@ -1181,7 +1211,7 @@ impl TridentUiView {
                                 label: "亮度",
                                 value_text: format!("{}%", active.brightness),
                                 fraction: f32::from(active.brightness.min(100)) / 100.0,
-                                fill_color: Palette::accent(),
+                                fill_color: p.accent,
                                 track_gradient: None,
                                 enabled: custom_colors,
                                 scale,
@@ -1204,7 +1234,7 @@ impl TridentUiView {
                         d.child(
                             div()
                                 .text_size(scale.xs())
-                                .text_color(Palette::text_muted())
+                                .text_color(p.text_muted)
                                 .child("当前为内存内置预设灯效，颜色与亮度由硬件固定"),
                         )
                     })
@@ -1223,7 +1253,7 @@ impl TridentUiView {
                                         label: "速度",
                                         value_text: format!("{ui_speed}/5"),
                                         fraction: f32::from(ui_speed - 1) / 4.0,
-                                        fill_color: Palette::purple_accent(),
+                                        fill_color: p.secondary_accent,
                                         track_gradient: None,
                                         enabled: speed_enabled,
                                         scale,
@@ -1254,7 +1284,7 @@ impl TridentUiView {
                                     .child(
                                         div()
                                             .text_size(scale.sm())
-                                            .text_color(Palette::text_secondary())
+                                            .text_color(p.text_secondary)
                                             .child("方向"),
                                     )
                                     .child(
@@ -1264,9 +1294,9 @@ impl TridentUiView {
                                             .gap(px(3.0))
                                             .p(px(2.0))
                                             .rounded(px(6.0))
-                                            .bg(Palette::bg_inset())
+                                            .bg(p.bg_inset)
                                             .border_1()
-                                            .border_color(Palette::hairline())
+                                            .border_color(p.hairline)
                                             .child({
                                                 let view = entity.clone();
                                                 let enabled =
@@ -1281,6 +1311,7 @@ impl TridentUiView {
                                                     },
                                                     enabled,
                                                     scale.xs(),
+                                                    p,
                                                     move |_, cx| {
                                                         view.update(cx, |this, cx| {
                                                             this.state.active_stick_mut().direction =
@@ -1305,6 +1336,7 @@ impl TridentUiView {
                                                     },
                                                     enabled,
                                                     scale.xs(),
+                                                    p,
                                                     move |_, cx| {
                                                         view.update(cx, |this, cx| {
                                                             this.state.active_stick_mut().direction =
@@ -1322,13 +1354,14 @@ impl TridentUiView {
     }
 
     fn render_sticky_footer(&self, scale: &ThemeScale, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = scale.palette;
         let entity = cx.entity();
         let (status_color, status_text) = if let Some(ref msg) = self.last_message {
-            (Palette::accent(), msg.clone())
+            (p.accent, msg.clone())
         } else if self.state.dirty {
-            (Palette::warn(), "有未保存的灯光调整，点击右侧应用保存".to_string())
+            (p.warn, "有未保存的灯光调整，点击右侧应用保存".to_string())
         } else {
-            (Palette::ok(), "配置已同步至硬件".to_string())
+            (p.ok, "配置已同步至硬件".to_string())
         };
         let apply_label = if self.state.dirty {
             "应用并保存 *"
@@ -1339,9 +1372,9 @@ impl TridentUiView {
         div()
             .h(px(48.0))
             .px(px(16.0))
-            .bg(Palette::bg_titlebar())
+            .bg(p.bg_titlebar)
             .border_t_1()
-            .border_color(Palette::hairline())
+            .border_color(p.hairline)
             .flex()
             .flex_row()
             .items_center()
@@ -1356,7 +1389,7 @@ impl TridentUiView {
                     .child(
                         div()
                             .text_size(scale.xs())
-                            .text_color(Palette::text_secondary())
+                            .text_color(p.text_secondary)
                             .child(status_text),
                     ),
             )
@@ -1374,6 +1407,7 @@ impl TridentUiView {
                             PillTone::Ghost,
                             true,
                             scale.sm(),
+                            p,
                             move |_, cx| {
                                 view.update(cx, |this, cx| {
                                     this.state.restore_default_rainbow();
@@ -1392,6 +1426,7 @@ impl TridentUiView {
                             PillTone::Normal,
                             true,
                             scale.sm(),
+                            p,
                             move |_, cx| {
                                 view.update(cx, |this, cx| {
                                     this.state.reset();
@@ -1411,6 +1446,7 @@ impl TridentUiView {
                             PillTone::Primary,
                             true,
                             scale.sm(),
+                            p,
                             move |_, cx| {
                                 view.update(cx, |this, cx| this.save_and_apply(cx));
                             },
@@ -1420,18 +1456,20 @@ impl TridentUiView {
     }
 
     fn render_settings_drawer(&mut self, scale: &ThemeScale, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = scale.palette;
         let entity = cx.entity();
         let auto_start = self.state.draft.auto_start;
         let min_to_tray = self.state.draft.minimize_to_tray_on_close;
         let exit_after = self.state.draft.startup_exit_after_apply;
         let current_font = self.state.draft.font_name.clone();
         let font_size = self.state.draft.font_size;
+        let current_theme = self.state.draft.theme;
 
         let font_input_size = scale.xs();
         let font_input_family = scale.font_family.clone();
         let typed_font = self.font_input.read(cx).text().to_string();
         self.font_input.update(cx, |input, _| {
-            input.configure(true, font_input_size, font_input_family);
+            input.configure(true, font_input_size, font_input_family, p);
         });
         let font_matches = search_system_fonts(&typed_font, &self.system_font_names, 4);
 
@@ -1446,11 +1484,11 @@ impl TridentUiView {
             .overflow_y_scroll()
             .p(px(14.0))
             .rounded(px(10.0))
-            .bg(Palette::bg_elevated())
+            .bg(p.bg_elevated)
             .border_1()
-            .border_color(Palette::hairline_strong())
+            .border_color(p.hairline_strong)
             .shadow(vec![BoxShadow {
-                color: rgba_to_hsla([0, 0, 0], 190),
+                color: p.shadow_tint,
                 offset: point(px(0.0), px(8.0)),
                 blur_radius: px(24.0),
                 spread_radius: px(2.0),
@@ -1471,12 +1509,12 @@ impl TridentUiView {
                     .justify_between()
                     .pb(px(6.0))
                     .border_b_1()
-                    .border_color(Palette::hairline())
+                    .border_color(p.hairline)
                     .child(
                         div()
                             .text_size(scale.base())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(Palette::text_primary())
+                            .text_color(p.text_primary)
                             .child("系统与界面设置"),
                     )
                     .child({
@@ -1487,6 +1525,7 @@ impl TridentUiView {
                             PillTone::Ghost,
                             true,
                             scale.xs(),
+                            p,
                             move |_, cx| {
                                 view.update(cx, |this, cx| {
                                     this.settings_open = false;
@@ -1505,7 +1544,7 @@ impl TridentUiView {
                     .child(
                         div()
                             .text_size(scale.xs())
-                            .text_color(Palette::text_muted())
+                            .text_color(p.text_muted)
                             .child("启动与驻留策略"),
                     )
                     .child({
@@ -1569,7 +1608,46 @@ impl TridentUiView {
                         )
                     }),
             )
-            .child(div().h(px(1.0)).w_full().bg(Palette::hairline()))
+            .child(div().h(px(1.0)).w_full().bg(p.hairline))
+            // Theme switcher section
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(scale.xs())
+                            .text_color(p.text_muted)
+                            .child("界面主题"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(6.0))
+                            .children(UiTheme::ALL.iter().copied().map(|theme| {
+                                let selected = theme == current_theme;
+                                let view = entity.clone();
+                                pill_button(
+                                    format!("theme-pill-{}", theme.label_zh()),
+                                    theme.label_zh(),
+                                    if selected {
+                                        PillTone::Selected
+                                    } else {
+                                        PillTone::Normal
+                                    },
+                                    true,
+                                    scale.xs(),
+                                    p,
+                                    move |_, cx| {
+                                        view.update(cx, |this, cx| this.set_ui_theme(theme, cx));
+                                    },
+                                )
+                            })),
+                    ),
+            )
+            .child(div().h(px(1.0)).w_full().bg(p.hairline))
             // Font & size section
             .child(
                 div()
@@ -1579,7 +1657,7 @@ impl TridentUiView {
                     .child(
                         div()
                             .text_size(scale.xs())
-                            .text_color(Palette::text_muted())
+                            .text_color(p.text_muted)
                             .child("界面字体与字号"),
                     )
                     .child(
@@ -1601,6 +1679,7 @@ impl TridentUiView {
                                     },
                                     true,
                                     scale.xs(),
+                                    p,
                                     move |_, cx| {
                                         view.update(cx, |this, cx| {
                                             this.apply_custom_font(name, cx);
@@ -1618,7 +1697,7 @@ impl TridentUiView {
                             .child(
                                 div()
                                     .text_size(scale.xs())
-                                    .text_color(Palette::text_secondary())
+                                    .text_color(p.text_secondary)
                                     .child("自定义:"),
                             )
                             .child(self.font_input.clone())
@@ -1630,6 +1709,7 @@ impl TridentUiView {
                                     PillTone::Normal,
                                     true,
                                     scale.xs(),
+                                    p,
                                     move |_, cx| {
                                         view.update(cx, |this, cx| {
                                             let typed = this.font_input.read(cx).text().to_string();
@@ -1661,6 +1741,7 @@ impl TridentUiView {
                                             },
                                             true,
                                             scale.xs(),
+                                            p,
                                             move |_, cx| {
                                                 view.update(cx, |this, cx| {
                                                     this.apply_custom_font(&matched, cx);
@@ -1679,7 +1760,7 @@ impl TridentUiView {
                                 label: "字号",
                                 value_text: format!("{font_size} pt"),
                                 fraction: f32::from(font_size.clamp(12, 22) - 12) / 10.0,
-                                fill_color: Palette::accent(),
+                                fill_color: p.accent,
                                 track_gradient: None,
                                 enabled: true,
                                 scale,
@@ -1699,7 +1780,7 @@ impl TridentUiView {
                         )
                     }),
             )
-            .child(div().h(px(1.0)).w_full().bg(Palette::hairline()))
+            .child(div().h(px(1.0)).w_full().bg(p.hairline))
             // Hardware diagnostics + full exit
             .child(
                 div()
@@ -1709,13 +1790,13 @@ impl TridentUiView {
                     .child(
                         div()
                             .text_size(scale.xs())
-                            .text_color(Palette::text_muted())
+                            .text_color(p.text_muted)
                             .child(format!("内存: {}", self.hw_status)),
                     )
                     .child(
                         div()
                             .text_size(scale.xs())
-                            .text_color(Palette::text_muted())
+                            .text_color(p.text_muted)
                             .child(format!("主板: {}", self.mobo_status)),
                     ),
             )
@@ -1730,6 +1811,7 @@ impl TridentUiView {
                         PillTone::Danger,
                         true,
                         scale.xs(),
+                        p,
                         move |window, cx| {
                             entity.update(cx, |this, _| this.exit_entire_app(window));
                         },
@@ -1741,6 +1823,7 @@ impl TridentUiView {
 impl Render for TridentUiView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let scale = self.theme_scale();
+        let p = scale.palette;
         let drag_for_move = self.active_drag.clone();
         let drag_for_up = self.active_drag.clone();
         let view_for_move = cx.entity().downgrade();
@@ -1751,10 +1834,10 @@ impl Render for TridentUiView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(Palette::bg_surface())
+            .bg(p.bg_surface)
             .font_family(scale.font_family.clone())
             .font_weight(scale.font_weight)
-            .text_color(Palette::text_primary())
+            .text_color(p.text_primary)
             // Window-level capture listeners keep slider dragging working even inside
             // `.occlude()` overlays (such as the settings drawer) or outside narrow tracks.
             .child(
@@ -1822,6 +1905,7 @@ impl Render for TridentUiView {
                             "main-scrollbar",
                             self.main_scroll_handle.clone(),
                             self.slider_bounds.main_scroll.clone(),
+                            p,
                             move |ev, bounds, _, cx| {
                                 view.update(cx, |this, cx| {
                                     this.active_drag.set(Some((ActiveSlider::MainScroll, bounds)));
@@ -1977,8 +2061,11 @@ mod tests {
         let matches = search_system_fonts("mono", &fonts, 4);
         assert_eq!(matches, vec!["JetBrains Mono".to_string()]);
 
-        let scale = ThemeScale::new("等线", 28, &fonts);
+        let scale = ThemeScale::new(UiTheme::Obsidian, "等线", 28, &fonts);
         assert_eq!(scale.base_px, 22.0);
         assert_eq!(scale.font_family.as_ref(), "DengXian");
+        assert_eq!(UiTheme::Obsidian.next(), UiTheme::FrostLight);
+        assert_eq!(UiTheme::FrostLight.next(), UiTheme::RogCrimson);
+        assert_eq!(UiTheme::RogCrimson.next(), UiTheme::Obsidian);
     }
 }

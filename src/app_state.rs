@@ -124,6 +124,7 @@ impl AppState {
             self.draft.minimize_to_tray_on_close = external.minimize_to_tray_on_close;
             self.draft.font_size = external.font_size;
             self.draft.font_name = external.font_name;
+            self.draft.theme = external.theme;
             self.dirty = self.draft != self.saved;
         }
     }

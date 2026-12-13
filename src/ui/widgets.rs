@@ -1,5 +1,5 @@
-//! Reusable GPUI UI primitives for the V3 Obsidian Hardware Studio:
-//! sliders, switches, pills, scrollbars, and interactive hardware stage cards.
+//! Reusable GPUI UI primitives for TridentRGB Lite: theme-aware sliders,
+//! switches, pills, scrollbars, and interactive hardware stage cards.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -48,6 +48,7 @@ pub fn vertical_scrollbar(
     id: &'static str,
     scroll_handle: ScrollHandle,
     bounds_slot: Rc<Cell<Bounds<Pixels>>>,
+    palette: Palette,
     on_start_drag: impl Fn(&MouseDownEvent, Bounds<Pixels>, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
     let bounds_for_down = bounds_slot.clone();
@@ -60,6 +61,7 @@ pub fn vertical_scrollbar(
         .py(px(3.0))
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+            cx.stop_propagation();
             on_start_drag(ev, bounds_for_down.get(), window, cx);
         })
         .child(
@@ -77,7 +79,7 @@ pub fn vertical_scrollbar(
                         return;
                     };
 
-                    window.paint_quad(fill(bounds, rgba_to_hsla([255, 255, 255], 10)));
+                    window.paint_quad(fill(bounds, palette.scrollbar_track));
 
                     let track_h = bounds.size.height;
                     let thumb_y = bounds.top() + track_h * top_frac;
@@ -87,7 +89,7 @@ pub fn vertical_scrollbar(
                         size((bounds.size.width - px(3.0)).max(px(4.0)), thumb_h),
                     );
                     window.paint_quad(
-                        fill(thumb_bounds, Palette::hairline_strong()).corner_radii(px(3.0)),
+                        fill(thumb_bounds, palette.hairline_strong).corner_radii(px(3.0)),
                     );
                 },
             )
@@ -104,18 +106,11 @@ pub fn toggle_switch(
     scale: &ThemeScale,
     on_toggle: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
+    let p = scale.palette;
     let id_str: SharedString = id.into();
     let label_str: SharedString = label.into();
-    let track_bg = if checked {
-        Palette::accent()
-    } else {
-        Palette::bg_control()
-    };
-    let track_border = if checked {
-        Palette::accent()
-    } else {
-        Palette::hairline_strong()
-    };
+    let track_bg = if checked { p.accent } else { p.bg_control };
+    let track_border = if checked { p.accent } else { p.hairline_strong };
 
     div()
         .id(id_str)
@@ -150,9 +145,9 @@ pub fn toggle_switch(
             div()
                 .text_size(scale.sm())
                 .text_color(if checked {
-                    Palette::text_primary()
+                    p.text_primary
                 } else {
-                    Palette::text_secondary()
+                    p.text_secondary
                 })
                 .child(label_str),
         )
@@ -169,51 +164,52 @@ pub enum PillTone {
     DangerActive,
 }
 
-/// Renders a crisp studio button with restrained obsidian styling.
+/// Renders a crisp studio button styled with the active theme palette.
 pub fn pill_button(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     tone: PillTone,
     enabled: bool,
     text_size: Pixels,
+    palette: Palette,
     on_click: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
     let (bg, border, fg, hover_bg) = match tone {
         PillTone::Ghost => (
             gpui::transparent_black(),
             gpui::transparent_black(),
-            Palette::text_secondary(),
-            Palette::bg_control(),
+            palette.text_secondary,
+            palette.bg_control,
         ),
         PillTone::Normal => (
-            Palette::bg_control(),
-            Palette::hairline(),
-            Palette::text_secondary(),
-            Palette::bg_control_hover(),
+            palette.bg_control,
+            palette.hairline,
+            palette.text_secondary,
+            palette.bg_control_hover,
         ),
         PillTone::Selected => (
-            Palette::bg_elevated(),
-            Palette::accent_border(),
-            Palette::text_primary(),
-            Palette::bg_control_hover(),
+            palette.bg_elevated,
+            palette.accent_border,
+            palette.text_primary,
+            palette.bg_control_hover,
         ),
         PillTone::Primary => (
-            Palette::accent(),
-            Palette::accent(),
-            gpui::rgb(0x061018).into(),
-            gpui::rgb(0x60CEFA).into(),
+            palette.accent,
+            palette.accent,
+            palette.accent_on,
+            palette.accent,
         ),
         PillTone::Danger => (
-            Palette::bg_control(),
-            Palette::hairline(),
-            Palette::danger(),
-            Palette::danger_soft(),
+            palette.bg_control,
+            palette.hairline,
+            palette.danger,
+            palette.danger_soft,
         ),
         PillTone::DangerActive => (
-            Palette::danger_soft(),
-            Palette::danger(),
-            Palette::danger(),
-            Palette::danger_soft(),
+            palette.danger_soft,
+            palette.danger,
+            palette.danger,
+            palette.danger_soft,
         ),
     };
 
@@ -233,7 +229,13 @@ pub fn pill_button(
         )
         .when(enabled, |d| {
             d.cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
+                .hover(move |s| {
+                    if matches!(tone, PillTone::Primary) {
+                        s.opacity(0.9)
+                    } else {
+                        s.bg(hover_bg)
+                    }
+                })
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     cx.stop_propagation();
                     on_click(window, cx);
@@ -245,7 +247,8 @@ pub fn pill_button(
 
 /// Renders a compact hardware telemetry dot pill for the titlebar.
 pub fn titlebar_telemetry_dot(ok: bool, label: &'static str, scale: &ThemeScale) -> gpui::Div {
-    let dot_color = if ok { Palette::ok() } else { Palette::warn() };
+    let p = scale.palette;
+    let dot_color = if ok { p.ok } else { p.warn };
     div()
         .flex()
         .flex_row()
@@ -254,19 +257,19 @@ pub fn titlebar_telemetry_dot(ok: bool, label: &'static str, scale: &ThemeScale)
         .px(px(7.0))
         .py(px(2.0))
         .rounded_full()
-        .bg(Palette::bg_inset())
+        .bg(p.bg_inset)
         .border_1()
-        .border_color(Palette::hairline())
+        .border_color(p.hairline)
         .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(dot_color))
         .child(
             div()
                 .text_size(scale.xs())
-                .text_color(Palette::text_secondary())
+                .text_color(p.text_secondary)
                 .child(label),
         )
 }
 
-/// Renders an interactive hardware link bridge (`双条同步` / `同步主板`) placed between devices.
+/// Renders an interactive hardware link bridge (`双条` / `主板`) placed between devices.
 pub fn sync_link_bridge(
     id: &'static str,
     label: &'static str,
@@ -274,6 +277,7 @@ pub fn sync_link_bridge(
     scale: &ThemeScale,
     on_toggle: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
+    let p = scale.palette;
     div()
         .id(id)
         .flex()
@@ -285,45 +289,34 @@ pub fn sync_link_bridge(
         .py(px(6.0))
         .rounded(px(7.0))
         .cursor_pointer()
-        .bg(if linked {
-            Palette::accent_soft()
-        } else {
-            Palette::bg_inset()
-        })
+        .bg(if linked { p.accent_soft } else { p.bg_inset })
         .border_1()
-        .border_color(if linked {
-            Palette::accent_border()
-        } else {
-            Palette::hairline()
-        })
-        .hover(|s| {
+        .border_color(if linked { p.accent_border } else { p.hairline })
+        .hover(move |s| {
             s.bg(if linked {
-                Palette::accent_soft()
+                p.accent_soft
             } else {
-                Palette::bg_control_hover()
+                p.bg_control_hover
             })
         })
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            cx.stop_propagation();
             on_toggle(window, cx);
         })
         .child(
             div()
                 .text_size(scale.xs())
                 .font_weight(gpui::FontWeight::BOLD)
-                .text_color(if linked {
-                    Palette::accent()
-                } else {
-                    Palette::text_muted()
-                })
+                .text_color(if linked { p.accent } else { p.text_muted })
                 .child(if linked { "⇄ 已联动" } else { "⇄ 独立" }),
         )
         .child(
             div()
                 .text_size(scale.xs())
                 .text_color(if linked {
-                    Palette::text_primary()
+                    p.text_primary
                 } else {
-                    Palette::text_secondary()
+                    p.text_secondary
                 })
                 .child(label),
         )
@@ -342,6 +335,7 @@ pub fn stage_ram_card(
     scale: &ThemeScale,
     on_select: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
+    let p = scale.palette;
     div()
         .id(id)
         .flex_1()
@@ -352,18 +346,14 @@ pub fn stage_ram_card(
         .rounded(px(8.0))
         .bg(linear_gradient(
             180.0,
-            linear_color_stop(Palette::ram_metal_top(), 0.0),
-            linear_color_stop(Palette::ram_metal_bottom(), 1.0),
+            linear_color_stop(p.ram_metal_top, 0.0),
+            linear_color_stop(p.ram_metal_bottom, 1.0),
         ))
         .border_1()
-        .border_color(if selected {
-            Palette::accent()
-        } else {
-            Palette::hairline()
-        })
+        .border_color(if selected { p.accent } else { p.hairline })
         .when(selected, |d| {
             d.shadow(vec![BoxShadow {
-                color: rgba_to_hsla([56, 189, 248], 45),
+                color: p.accent_soft,
                 offset: point(px(0.0), px(0.0)),
                 blur_radius: px(10.0),
                 spread_radius: px(0.0),
@@ -373,6 +363,7 @@ pub fn stage_ram_card(
         .when(!dimmed, |d| {
             d.cursor_pointer()
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
                     on_select(window, cx);
                 })
         })
@@ -392,24 +383,19 @@ pub fn stage_ram_card(
                             gpui::FontWeight::NORMAL
                         })
                         .text_color(if selected {
-                            Palette::text_primary()
+                            p.text_primary
                         } else {
-                            Palette::text_secondary()
+                            p.text_secondary
                         })
                         .child(title),
                 )
                 .child(
                     div()
                         .text_size(scale.xs())
-                        .text_color(if selected {
-                            Palette::accent()
-                        } else {
-                            Palette::text_muted()
-                        })
+                        .text_color(if selected { p.accent } else { p.text_muted })
                         .child(subtitle),
                 ),
         )
-        // Mini glowing LED diffuser strip
         .child(
             div()
                 .flex()
@@ -417,10 +403,10 @@ pub fn stage_ram_card(
                 .gap(px(3.0))
                 .p(px(3.0))
                 .rounded(px(5.0))
-                .bg(Palette::bg_inset())
+                .bg(p.bg_inset)
                 .children((0..led_count).map(|idx| {
                     let raw = colors.get(idx).copied().unwrap_or([0, 180, 255]);
-                    let shown = if led_off { [22, 25, 33] } else { raw };
+                    let shown = if led_off { p.led_off_rgb } else { raw };
                     div()
                         .flex_1()
                         .h(px(14.0))
@@ -449,7 +435,8 @@ pub fn stage_mobo_card(
     scale: &ThemeScale,
     on_select: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    let shown = if led_off { [22, 25, 33] } else { color };
+    let p = scale.palette;
+    let shown = if led_off { p.led_off_rgb } else { color };
 
     div()
         .id("stage-mobo-card")
@@ -461,18 +448,14 @@ pub fn stage_mobo_card(
         .rounded(px(8.0))
         .bg(linear_gradient(
             180.0,
-            linear_color_stop(Palette::ram_metal_top(), 0.0),
-            linear_color_stop(Palette::ram_metal_bottom(), 1.0),
+            linear_color_stop(p.ram_metal_top, 0.0),
+            linear_color_stop(p.ram_metal_bottom, 1.0),
         ))
         .border_1()
-        .border_color(if selected {
-            Palette::accent()
-        } else {
-            Palette::hairline()
-        })
+        .border_color(if selected { p.accent } else { p.hairline })
         .when(selected, |d| {
             d.shadow(vec![BoxShadow {
-                color: rgba_to_hsla([56, 189, 248], 45),
+                color: p.accent_soft,
                 offset: point(px(0.0), px(0.0)),
                 blur_radius: px(10.0),
                 spread_radius: px(0.0),
@@ -482,6 +465,7 @@ pub fn stage_mobo_card(
         .when(!dimmed, |d| {
             d.cursor_pointer()
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
                     on_select(window, cx);
                 })
         })
@@ -501,20 +485,16 @@ pub fn stage_mobo_card(
                             gpui::FontWeight::NORMAL
                         })
                         .text_color(if selected {
-                            Palette::text_primary()
+                            p.text_primary
                         } else {
-                            Palette::text_secondary()
+                            p.text_secondary
                         })
                         .child("主板 & ARGB"),
                 )
                 .child(
                     div()
                         .text_size(scale.xs())
-                        .text_color(if selected {
-                            Palette::accent()
-                        } else {
-                            Palette::text_muted()
-                        })
+                        .text_color(if selected { p.accent } else { p.text_muted })
                         .child(subtitle),
                 ),
         )
@@ -523,7 +503,7 @@ pub fn stage_mobo_card(
                 .h(px(20.0))
                 .rounded(px(5.0))
                 .p(px(3.0))
-                .bg(Palette::bg_inset())
+                .bg(p.bg_inset)
                 .child(
                     div()
                         .size_full()
@@ -552,18 +532,19 @@ pub fn zoomed_led_strip(
     scale: &ThemeScale,
     on_select_led: impl Fn(usize, &mut gpui::Window, &mut gpui::App) + 'static + Clone,
 ) -> gpui::Div {
+    let p = scale.palette;
     div()
         .flex()
         .flex_row()
         .gap(px(5.0))
         .p(px(5.0))
         .rounded(px(7.0))
-        .bg(Palette::bg_inset())
+        .bg(p.bg_inset)
         .border_1()
-        .border_color(Palette::hairline())
+        .border_color(p.hairline)
         .children((0..led_count).map(|idx| {
             let raw = colors.get(idx).copied().unwrap_or([0, 180, 255]);
-            let display = if led_off { [22, 25, 33] } else { raw };
+            let display = if led_off { p.led_off_rgb } else { raw };
             let is_selected = sync_all_leds || selected_led == idx;
             let on_select = on_select_led.clone();
 
@@ -575,9 +556,9 @@ pub fn zoomed_led_strip(
                 .bg(rgb_to_hsla(display))
                 .border_2()
                 .border_color(if is_selected {
-                    gpui::white().into()
+                    p.led_selection_border
                 } else {
-                    rgba_to_hsla([255, 255, 255], 32)
+                    p.led_unselected_border
                 })
                 .when(!led_off, |d| {
                     d.shadow(vec![BoxShadow {
@@ -593,6 +574,7 @@ pub fn zoomed_led_strip(
                 .items_center()
                 .justify_center()
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
                     on_select(idx, window, cx);
                 })
                 .child(
@@ -624,6 +606,7 @@ pub fn slider_row(
     spec: SliderSpec<'_>,
     on_start_drag: impl Fn(&MouseDownEvent, Bounds<Pixels>, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Div {
+    let p = spec.scale.palette;
     let fraction = spec.fraction.clamp(0.0, 1.0);
     let bounds_for_canvas = spec.bounds_slot.clone();
     let bounds_for_down = spec.bounds_slot;
@@ -647,7 +630,7 @@ pub fn slider_row(
             div()
                 .w(px(64.0))
                 .text_size(spec.scale.sm())
-                .text_color(Palette::text_secondary())
+                .text_color(p.text_secondary)
                 .child(spec.label.to_string()),
         )
         .child(
@@ -672,9 +655,9 @@ pub fn slider_row(
                         .w_full()
                         .h(px(6.0))
                         .rounded_full()
-                        .bg(Palette::bg_inset())
+                        .bg(p.bg_inset)
                         .border_1()
-                        .border_color(Palette::hairline())
+                        .border_color(p.hairline)
                         .overflow_hidden()
                         .child(
                             div()
@@ -696,7 +679,7 @@ pub fn slider_row(
                         .border_2()
                         .border_color(spec.fill_color)
                         .shadow(vec![BoxShadow {
-                            color: rgba_to_hsla([0, 0, 0], 160),
+                            color: p.shadow_tint,
                             offset: point(px(0.0), px(1.0)),
                             blur_radius: px(3.0),
                             spread_radius: px(0.0),
@@ -718,7 +701,7 @@ pub fn slider_row(
             div()
                 .w(px(44.0))
                 .text_size(spec.scale.sm())
-                .text_color(Palette::text_primary())
+                .text_color(p.text_primary)
                 .child(spec.value_text),
         )
 }
