@@ -15,9 +15,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{
-    div, img, linear_color_stop, linear_gradient, prelude::*, px, size, App, Bounds, Context,
-    Entity, Image, ImageFormat, MouseButton, MouseMoveEvent, Pixels, Subscription, Task,
-    TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowOptions,
+    div, img, linear_color_stop, linear_gradient, point, prelude::*, px, size, App, Bounds,
+    Context, Entity, Image, ImageFormat, MouseButton, MouseMoveEvent, Pixels, Point,
+    ScrollHandle, Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowControlArea,
+    WindowOptions,
 };
 use gpui_platform::application;
 
@@ -36,8 +37,8 @@ use self::theme::{
     discover_available_fonts, preload_custom_fonts, rgb_to_hsla, Palette, ThemeScale,
 };
 use self::widgets::{
-    mobo_aura_visual, pill_button, ram_module_visual, slider_fraction_from_x, slider_row,
-    status_badge, toggle_switch, fraction_to_u8, PillTone, SliderSpec,
+    fraction_to_u8, mobo_aura_visual, pill_button, ram_module_visual, slider_fraction_from_x,
+    slider_row, status_badge, toggle_switch, vertical_scrollbar, PillTone, SliderSpec,
 };
 
 const QUICK_SWATCHES: &[(&str, [u8; 3])] = &[
@@ -59,6 +60,8 @@ enum ActiveSlider {
     Brightness,
     Speed,
     FontSize,
+    MainScroll,
+    ModeScroll,
 }
 
 #[derive(Default)]
@@ -67,6 +70,8 @@ struct SliderBounds {
     brightness: Rc<Cell<Bounds<Pixels>>>,
     speed: Rc<Cell<Bounds<Pixels>>>,
     font_size: Rc<Cell<Bounds<Pixels>>>,
+    main_scroll: Rc<Cell<Bounds<Pixels>>>,
+    mode_scroll: Rc<Cell<Bounds<Pixels>>>,
 }
 
 struct TridentUiView {
@@ -89,6 +94,8 @@ struct TridentUiView {
     available_fonts: Vec<&'static str>,
     system_font_names: Vec<String>,
     app_icon: Arc<Image>,
+    main_scroll_handle: ScrollHandle,
+    mode_scroll_handle: ScrollHandle,
     preview_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -177,6 +184,8 @@ impl TridentUiView {
             available_fonts,
             system_font_names,
             app_icon,
+            main_scroll_handle: ScrollHandle::new(),
+            mode_scroll_handle: ScrollHandle::new(),
             preview_task: None,
             _subscriptions: vec![hex_sub, activation_sub],
         }
@@ -310,8 +319,14 @@ impl TridentUiView {
         cx.notify();
     }
 
-    fn apply_slider_position(&mut self, slider: ActiveSlider, bounds: Bounds<Pixels>, mouse_x: Pixels, cx: &mut Context<Self>) {
-        let fraction = slider_fraction_from_x(bounds, mouse_x);
+    fn apply_slider_position(
+        &mut self,
+        slider: ActiveSlider,
+        bounds: Bounds<Pixels>,
+        pos: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let fraction = slider_fraction_from_x(bounds, pos.x);
         match slider {
             ActiveSlider::Rgb(channel) => {
                 let mut color = self
@@ -349,6 +364,19 @@ impl TridentUiView {
                 let next_size = fraction_to_u8(fraction, 12, 22);
                 if self.state.draft.font_size != next_size {
                     self.save_global_flags(|c| c.font_size = next_size);
+                    cx.notify();
+                }
+            }
+            ActiveSlider::MainScroll | ActiveSlider::ModeScroll => {
+                let handle = if slider == ActiveSlider::MainScroll {
+                    &self.main_scroll_handle
+                } else {
+                    &self.mode_scroll_handle
+                };
+                let max_y = handle.max_offset().y;
+                if bounds.size.height > px(0.0) && max_y > px(0.0) {
+                    let y_frac = ((pos.y - bounds.top()) / bounds.size.height).clamp(0.0, 1.0);
+                    handle.set_offset(point(px(0.0), -(max_y * y_frac)));
                     cx.notify();
                 }
             }
@@ -605,6 +633,23 @@ impl TridentUiView {
                     .child(status_badge(!self.sticks.is_empty(), self.hw_status.clone(), scale))
                     .child(status_badge(self.aura.is_some(), self.mobo_status.clone(), scale)),
             )
+            .when(self.bus.is_none() || self.sticks.is_empty(), |d| {
+                d.child(
+                    div()
+                        .px(px(9.0))
+                        .py(px(4.0))
+                        .rounded(px(6.0))
+                        .bg(Palette::danger_soft())
+                        .border_1()
+                        .border_color(Palette::danger())
+                        .text_size(scale.xs())
+                        .text_color(Palette::danger())
+                        .child(format!(
+                            "⚠ 内存灯光通道未就绪（{}）。请确保以管理员权限从 dist 目录运行。",
+                            self.hw_status
+                        )),
+                )
+            })
     }
 
     fn render_device_bar(&self, scale: &ThemeScale, cx: &mut Context<Self>) -> impl IntoElement {
@@ -745,17 +790,19 @@ impl TridentUiView {
 
         div()
             .w(px(236.0))
+            .min_h_0()
+            .max_h(px(360.0))
             .flex()
             .flex_col()
-            .p(px(12.0))
+            .p(px(10.0))
             .rounded(px(10.0))
             .bg(Palette::bg_card())
             .border_1()
             .border_color(Palette::border_subtle())
             .child(
                 div()
-                    .pb(px(8.0))
-                    .mb(px(8.0))
+                    .pb(px(6.0))
+                    .mb(px(6.0))
                     .border_b_1()
                     .border_color(Palette::border_subtle())
                     .text_size(scale.heading())
@@ -765,13 +812,22 @@ impl TridentUiView {
             )
             .child(
                 div()
-                    .id("mode-scroll-list")
                     .flex_1()
-                    .overflow_y_scroll()
+                    .min_h_0()
                     .flex()
-                    .flex_col()
+                    .flex_row()
                     .gap(px(4.0))
-                    .children(
+                    .child(
+                        div()
+                            .id("mode-scroll-list")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.mode_scroll_handle)
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .children(
                         EneMode::ALL_UI_MODES
                             .iter()
                             .copied()
@@ -851,6 +907,26 @@ impl TridentUiView {
                                     )
                             }),
                     ),
+                    )
+                    .child({
+                        let view = entity;
+                        vertical_scrollbar(
+                            "mode-scrollbar",
+                            self.mode_scroll_handle.clone(),
+                            self.slider_bounds.mode_scroll.clone(),
+                            move |ev, bounds, _, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.active_drag = Some((ActiveSlider::ModeScroll, bounds));
+                                    this.apply_slider_position(
+                                        ActiveSlider::ModeScroll,
+                                        bounds,
+                                        ev.position,
+                                        cx,
+                                    );
+                                });
+                            },
+                        )
+                    }),
             )
     }
 
@@ -891,9 +967,7 @@ impl TridentUiView {
         ];
 
         div()
-            .id("color-editor-scroll")
             .flex_1()
-            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(8.0))
@@ -1005,7 +1079,7 @@ impl TridentUiView {
                                 view.update(cx, |this, cx| {
                                     let target = ActiveSlider::Rgb(ch_idx);
                                     this.active_drag = Some((target, bounds));
-                                    this.apply_slider_position(target, bounds, ev.position.x, cx);
+                                    this.apply_slider_position(target, bounds, ev.position, cx);
                                 });
                             },
                         )
@@ -1114,7 +1188,7 @@ impl TridentUiView {
                                     this.apply_slider_position(
                                         ActiveSlider::Brightness,
                                         bounds,
-                                        ev.position.x,
+                                        ev.position,
                                         cx,
                                     );
                                 });
@@ -1150,7 +1224,7 @@ impl TridentUiView {
                                     this.apply_slider_position(
                                         ActiveSlider::Speed,
                                         bounds,
-                                        ev.position.x,
+                                        ev.position,
                                         cx,
                                     );
                                 });
@@ -1445,7 +1519,7 @@ impl TridentUiView {
                                     this.apply_slider_position(
                                         ActiveSlider::FontSize,
                                         bounds,
-                                        ev.position.x,
+                                        ev.position,
                                         cx,
                                     );
                                 });
@@ -1533,7 +1607,7 @@ impl Render for TridentUiView {
             .text_color(Palette::text_primary())
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 if let Some((slider, bounds)) = this.active_drag {
-                    this.apply_slider_position(slider, bounds, ev.position.x, cx);
+                    this.apply_slider_position(slider, bounds, ev.position, cx);
                 }
             }))
             .on_mouse_up(
@@ -1552,23 +1626,52 @@ impl Render for TridentUiView {
             .child(
                 div()
                     .flex_1()
+                    .min_h_0()
                     .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .p(px(10.0))
-                    .child(self.render_top_bar(&scale, cx))
-                    .child(self.render_device_bar(&scale, cx))
+                    .flex_row()
                     .child(
                         div()
+                            .id("main-content-scroll")
                             .flex_1()
-                            .min_h(px(220.0))
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.main_scroll_handle)
                             .flex()
-                            .flex_row()
+                            .flex_col()
                             .gap(px(8.0))
-                            .child(self.render_mode_list(&scale, cx))
-                            .child(self.render_color_editor(&scale, cx)),
+                            .p(px(10.0))
+                            .child(self.render_top_bar(&scale, cx))
+                            .child(self.render_device_bar(&scale, cx))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_stretch()
+                                    .gap(px(8.0))
+                                    .child(self.render_mode_list(&scale, cx))
+                                    .child(self.render_color_editor(&scale, cx)),
+                            )
+                            .child(self.render_footer(&scale, cx)),
                     )
-                    .child(self.render_footer(&scale, cx)),
+                    .child({
+                        let view = cx.entity();
+                        vertical_scrollbar(
+                            "main-scrollbar",
+                            self.main_scroll_handle.clone(),
+                            self.slider_bounds.main_scroll.clone(),
+                            move |ev, bounds, _, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.active_drag = Some((ActiveSlider::MainScroll, bounds));
+                                    this.apply_slider_position(
+                                        ActiveSlider::MainScroll,
+                                        bounds,
+                                        ev.position,
+                                        cx,
+                                    );
+                                });
+                            },
+                        )
+                    }),
             )
     }
 }
@@ -1598,7 +1701,7 @@ pub fn run_ui_window() -> Result<(), String> {
         preload_custom_fonts(cx);
         register_hex_input_key_bindings(cx);
 
-        let bounds = Bounds::centered(None, size(px(960.0), px(700.0)), cx);
+        let bounds = Bounds::centered(None, size(px(960.0), px(740.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(800.0), px(540.0))),
@@ -1636,8 +1739,16 @@ mod tests {
     use gpui::{bounds, point, size};
 
     use super::theme::{resolve_dwrite_font, ThemeScale};
-    use super::widgets::{fraction_to_u8, slider_fraction_from_x};
+    use super::widgets::{fraction_to_u8, scrollbar_thumb_fractions, slider_fraction_from_x};
     use super::*;
+
+    #[test]
+    fn test_scrollbar_thumb_fractions_handles_fit_and_overflow() {
+        assert_eq!(scrollbar_thumb_fractions(px(500.0), px(0.0), px(0.0)), None);
+        let (top, height) = scrollbar_thumb_fractions(px(400.0), px(400.0), px(200.0)).unwrap();
+        assert!((height - 0.5).abs() < 0.01);
+        assert!((top - 0.25).abs() < 0.01);
+    }
 
     #[test]
     fn test_hex_input_key_bindings_parse_cleanly() {

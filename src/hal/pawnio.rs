@@ -115,8 +115,14 @@ impl PawnIoApi {
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
                 candidates.push(dir.join("PawnIOLib.dll"));
+                // Also support direct cargo run/release invocations from target/{debug,release}/.
+                if let Some(repo_root) = dir.parent().and_then(|p| p.parent()) {
+                    candidates.push(repo_root.join("dist").join("PawnIOLib.dll"));
+                    candidates.push(repo_root.join("vendor").join("PawnIO").join("PawnIOLib.dll"));
+                }
             }
         }
+        candidates.push(PathBuf::from("dist").join("PawnIOLib.dll"));
         candidates.push(PathBuf::from(r"C:\Program Files\PawnIO\PawnIOLib.dll"));
 
         let mut last_err = None;

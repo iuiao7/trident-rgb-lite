@@ -14,13 +14,25 @@ use crate::ene::registers::{
 use crate::hal::pawnio::PawnIoSmbus;
 use crate::hal::{HalError, SmbusTransport};
 
-/// Resolves `SmbusPIIX4.bin` next to the running executable, falling back to `./assets/SmbusPIIX4.bin`.
+/// Resolves `SmbusPIIX4.bin` next to the running executable, falling back to
+/// `dist/` or `assets/` when launched directly from `target/{debug,release}/`.
 pub fn resolve_piix4_module_path() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let beside = dir.join("SmbusPIIX4.bin");
             if beside.is_file() {
                 return beside;
+            }
+            if let Some(repo_root) = dir.parent().and_then(|p| p.parent()) {
+                for rel in [
+                    PathBuf::from("dist").join("SmbusPIIX4.bin"),
+                    PathBuf::from("assets").join("SmbusPIIX4.bin"),
+                ] {
+                    let candidate = repo_root.join(rel);
+                    if candidate.is_file() {
+                        return candidate;
+                    }
+                }
             }
         }
     }

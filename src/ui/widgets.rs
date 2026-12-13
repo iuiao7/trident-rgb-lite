@@ -6,8 +6,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px, relative, BoxShadow,
-    Bounds, Hsla, MouseButton, MouseDownEvent, Pixels, SharedString,
+    canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, relative, size,
+    BoxShadow, Bounds, Hsla, MouseButton, MouseDownEvent, Pixels, ScrollHandle, SharedString,
 };
 
 use super::theme::{rgb_to_hsla, rgba_to_hsla, Palette, ThemeScale};
@@ -25,6 +25,76 @@ pub fn fraction_to_u8(fraction: f32, min: u8, max: u8) -> u8 {
     let span = f32::from(max.saturating_sub(min));
     let val = f32::from(min) + fraction.clamp(0.0, 1.0) * span;
     val.round().clamp(f32::from(min), f32::from(max)) as u8
+}
+
+/// Computes normalized `(thumb_top_fraction, thumb_height_fraction)` for a vertical scrollbar.
+/// Returns `None` when the viewport has no vertical overflow (`max_offset_y <= 1.0`).
+pub fn scrollbar_thumb_fractions(
+    viewport_h: Pixels,
+    max_offset_y: Pixels,
+    scroll_y: Pixels,
+) -> Option<(f32, f32)> {
+    if viewport_h <= px(0.0) || max_offset_y <= px(1.0) {
+        return None;
+    }
+    let total_h = viewport_h + max_offset_y;
+    let height_frac = (viewport_h / total_h).clamp(0.12, 1.0);
+    let scroll_frac = (scroll_y / max_offset_y).clamp(0.0, 1.0);
+    let top_frac = scroll_frac * (1.0 - height_frac);
+    Some((top_frac, height_frac))
+}
+
+/// Renders a live vertical scrollbar linked to a [`ScrollHandle`], supporting mouse dragging.
+pub fn vertical_scrollbar(
+    id: &'static str,
+    scroll_handle: ScrollHandle,
+    bounds_slot: Rc<Cell<Bounds<Pixels>>>,
+    on_start_drag: impl Fn(&MouseDownEvent, Bounds<Pixels>, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let bounds_for_down = bounds_slot.clone();
+    let handle_for_paint = scroll_handle;
+
+    div()
+        .id(id)
+        .w(px(10.0))
+        .h_full()
+        .py(px(4.0))
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+            on_start_drag(ev, bounds_for_down.get(), window, cx);
+        })
+        .child(
+            canvas(
+                move |bounds, _, _| {
+                    bounds_slot.set(bounds);
+                },
+                move |bounds, _, window, _| {
+                    let viewport_h = handle_for_paint.bounds().size.height;
+                    let max_y = handle_for_paint.max_offset().y;
+                    let scroll_y = -handle_for_paint.offset().y;
+                    let Some((top_frac, height_frac)) =
+                        scrollbar_thumb_fractions(viewport_h, max_y, scroll_y)
+                    else {
+                        return;
+                    };
+
+                    // Subtle vertical track
+                    window.paint_quad(fill(bounds, rgba_to_hsla([255, 255, 255], 12)));
+
+                    let track_h = bounds.size.height;
+                    let thumb_y = bounds.top() + track_h * top_frac;
+                    let thumb_h = (track_h * height_frac).max(px(22.0));
+                    let thumb_bounds = Bounds::new(
+                        point(bounds.left() + px(2.0), thumb_y),
+                        size((bounds.size.width - px(4.0)).max(px(4.0)), thumb_h),
+                    );
+                    window.paint_quad(
+                        fill(thumb_bounds, Palette::border_strong()).corner_radii(px(3.0)),
+                    );
+                },
+            )
+            .size_full(),
+        )
 }
 
 /// Renders a labeled toggle switch with pill track and sliding thumb.
