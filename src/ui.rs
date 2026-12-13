@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 use gpui::{
     div, img, linear_color_stop, linear_gradient, prelude::*, px, size, App, Bounds, Context,
     Entity, Image, ImageFormat, MouseButton, MouseMoveEvent, Pixels, Subscription, Task,
-    TitlebarOptions, Window, WindowBounds, WindowOptions,
+    TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowOptions,
 };
 use gpui_platform::application;
 
@@ -383,11 +383,15 @@ impl TridentUiView {
             .border_color(Palette::border_subtle())
             // Top subtle RGB spectrum accent strip
             .child(
-                div().h(px(2.0)).w_full().bg(linear_gradient(
-                    90.0,
-                    linear_color_stop(Palette::accent(), 0.0),
-                    linear_color_stop(Palette::purple_accent(), 1.0),
-                )),
+                div()
+                    .h(px(2.0))
+                    .w_full()
+                    .window_control_area(WindowControlArea::Drag)
+                    .bg(linear_gradient(
+                        90.0,
+                        linear_color_stop(Palette::accent(), 0.0),
+                        linear_color_stop(Palette::purple_accent(), 1.0),
+                    )),
             )
             .child(
                 div()
@@ -406,13 +410,7 @@ impl TridentUiView {
                             .flex_row()
                             .items_center()
                             .gap(px(10.0))
-                            .on_mouse_down(MouseButton::Left, |ev, window, _| {
-                                if ev.click_count >= 2 {
-                                    window.titlebar_double_click();
-                                } else {
-                                    window.start_window_move();
-                                }
-                            })
+                            .window_control_area(WindowControlArea::Drag)
                             .child(img(self.app_icon.clone()).w(px(20.0)).h(px(20.0)))
                             .child(
                                 div()
