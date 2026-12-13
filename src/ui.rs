@@ -470,12 +470,64 @@ impl TridentUiView {
         window.remove_window();
     }
 
+    /// Renders the 3-mode theme segmented button group (`系统 / 浅色 / 深色`).
+    fn render_theme_segmented_group(
+        &self,
+        id_prefix: &'static str,
+        compact: bool,
+        scale: &ThemeScale,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = scale.palette;
+        let current_theme = self.state.draft.theme;
+        let entity = cx.entity();
+
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.0))
+            .p(px(2.0))
+            .rounded(px(7.0))
+            .bg(p.bg_inset)
+            .border_1()
+            .border_color(p.hairline)
+            .children(UiTheme::ALL.iter().copied().map(|mode| {
+                let selected = mode == current_theme;
+                let view = entity.clone();
+                let label = if compact {
+                    let short = match mode {
+                        UiTheme::System => "系统",
+                        UiTheme::Light => "浅色",
+                        UiTheme::Dark => "深色",
+                    };
+                    format!("{} {short}", mode.icon_prefix())
+                } else {
+                    format!("{} {}", mode.icon_prefix(), mode.label_zh())
+                };
+                pill_button(
+                    format!("{id_prefix}-{}", mode.label_zh()),
+                    label,
+                    if selected {
+                        PillTone::Selected
+                    } else {
+                        PillTone::Ghost
+                    },
+                    true,
+                    scale.xs(),
+                    p,
+                    move |_, cx| {
+                        view.update(cx, |this, cx| this.set_ui_theme(mode, cx));
+                    },
+                )
+            }))
+    }
+
     fn render_titlebar(&self, scale: &ThemeScale, cx: &mut Context<Self>) -> impl IntoElement {
         let p = scale.palette;
         let entity = cx.entity();
         let ram_ok = !self.sticks.is_empty();
         let mobo_ok = self.aura.is_some();
-        let theme = self.state.draft.theme;
 
         div()
             .h(px(38.0))
@@ -515,23 +567,7 @@ impl TridentUiView {
                     .child(titlebar_telemetry_dot(ram_ok, "内存", scale))
                     .child(titlebar_telemetry_dot(mobo_ok, "主板", scale))
                     .child(div().w(px(1.0)).h(px(14.0)).mx(px(2.0)).bg(p.hairline))
-                    .child({
-                        let view = entity.clone();
-                        pill_button(
-                            "btn-cycle-theme",
-                            format!("{} {}", theme.icon_prefix(), theme.label_zh()),
-                            PillTone::Ghost,
-                            true,
-                            scale.xs(),
-                            p,
-                            move |_, cx| {
-                                view.update(cx, |this, cx| {
-                                    let next = this.state.draft.theme.next();
-                                    this.set_ui_theme(next, cx);
-                                });
-                            },
-                        )
-                    })
+                    .child(self.render_theme_segmented_group("tb-theme", true, scale, cx))
                     .child({
                         let view = entity;
                         pill_button(
@@ -1471,7 +1507,6 @@ impl TridentUiView {
         let exit_after = self.state.draft.startup_exit_after_apply;
         let current_font = self.state.draft.font_name.clone();
         let font_size = self.state.draft.font_size;
-        let current_theme = self.state.draft.theme;
 
         let font_input_size = scale.xs();
         let font_input_family = scale.font_family.clone();
@@ -1629,31 +1664,7 @@ impl TridentUiView {
                             .text_color(p.text_muted)
                             .child("界面主题"),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap(px(6.0))
-                            .children(UiTheme::ALL.iter().copied().map(|theme| {
-                                let selected = theme == current_theme;
-                                let view = entity.clone();
-                                pill_button(
-                                    format!("theme-pill-{}", theme.label_zh()),
-                                    theme.label_zh(),
-                                    if selected {
-                                        PillTone::Selected
-                                    } else {
-                                        PillTone::Normal
-                                    },
-                                    true,
-                                    scale.xs(),
-                                    p,
-                                    move |_, cx| {
-                                        view.update(cx, |this, cx| this.set_ui_theme(theme, cx));
-                                    },
-                                )
-                            })),
-                    ),
+                    .child(self.render_theme_segmented_group("drawer-theme", false, scale, cx)),
             )
             .child(div().h(px(1.0)).w_full().bg(p.hairline))
             // Font & size section
@@ -1978,10 +1989,10 @@ pub fn run_ui_window() -> Result<(), String> {
         preload_custom_fonts(cx);
         register_text_input_key_bindings(cx);
 
-        let bounds = Bounds::centered(None, size(px(900.0), px(620.0)), cx);
+        let bounds = Bounds::centered(None, size(px(1040.0), px(700.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(800.0), px(520.0))),
+            window_min_size: Some(size(px(860.0), px(580.0))),
             titlebar: Some(TitlebarOptions {
                 title: Some(UI_WINDOW_TITLE.into()),
                 appears_transparent: true,
