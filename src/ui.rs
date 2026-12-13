@@ -17,9 +17,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{
-    div, img, point, prelude::*, px, size, App, BoxShadow, Bounds, Context, Entity, Image,
-    ImageFormat, MouseButton, MouseMoveEvent, Pixels, Point, ScrollHandle, Subscription, Task,
-    TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowOptions,
+    canvas, div, img, point, prelude::*, px, size, App, BoxShadow, Bounds, Context,
+    DispatchPhase, Entity, Image, ImageFormat, MouseButton, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, ScrollHandle, Subscription, Task, TitlebarOptions, Window, WindowBounds,
+    WindowControlArea, WindowOptions,
 };
 use gpui_platform::application;
 
@@ -90,7 +91,7 @@ struct TridentUiView {
     hex_input: Entity<LineInput>,
     font_input: Entity<LineInput>,
     slider_bounds: SliderBounds,
-    active_drag: Option<(ActiveSlider, Bounds<Pixels>)>,
+    active_drag: Rc<Cell<Option<(ActiveSlider, Bounds<Pixels>)>>>,
     settings_open: bool,
     last_message: Option<String>,
     allow_exit_tray: bool,
@@ -208,7 +209,7 @@ impl TridentUiView {
             hex_input,
             font_input,
             slider_bounds: SliderBounds::default(),
-            active_drag: None,
+            active_drag: Rc::new(Cell::new(None)),
             settings_open: false,
             last_message: None,
             allow_exit_tray: false,
@@ -929,7 +930,7 @@ impl TridentUiView {
                             self.slider_bounds.mode_scroll.clone(),
                             move |ev, bounds, _, cx| {
                                 view.update(cx, |this, cx| {
-                                    this.active_drag = Some((ActiveSlider::ModeScroll, bounds));
+                                    this.active_drag.set(Some((ActiveSlider::ModeScroll, bounds)));
                                     this.apply_slider_position(
                                         ActiveSlider::ModeScroll,
                                         bounds,
@@ -1158,7 +1159,7 @@ impl TridentUiView {
                             move |ev, bounds, _, cx| {
                                 view.update(cx, |this, cx| {
                                     let target = ActiveSlider::Rgb(ch_idx);
-                                    this.active_drag = Some((target, bounds));
+                                    this.active_drag.set(Some((target, bounds)));
                                     this.apply_slider_position(target, bounds, ev.position, cx);
                                 });
                             },
@@ -1188,7 +1189,7 @@ impl TridentUiView {
                             },
                             move |ev, bounds, _, cx| {
                                 view.update(cx, |this, cx| {
-                                    this.active_drag = Some((ActiveSlider::Brightness, bounds));
+                                    this.active_drag.set(Some((ActiveSlider::Brightness, bounds)));
                                     this.apply_slider_position(
                                         ActiveSlider::Brightness,
                                         bounds,
@@ -1230,7 +1231,7 @@ impl TridentUiView {
                                     },
                                     move |ev, bounds, _, cx| {
                                         view.update(cx, |this, cx| {
-                                            this.active_drag = Some((ActiveSlider::Speed, bounds));
+                                            this.active_drag.set(Some((ActiveSlider::Speed, bounds)));
                                             this.apply_slider_position(
                                                 ActiveSlider::Speed,
                                                 bounds,
@@ -1686,7 +1687,7 @@ impl TridentUiView {
                             },
                             move |ev, bounds, _, cx| {
                                 view.update(cx, |this, cx| {
-                                    this.active_drag = Some((ActiveSlider::FontSize, bounds));
+                                    this.active_drag.set(Some((ActiveSlider::FontSize, bounds)));
                                     this.apply_slider_position(
                                         ActiveSlider::FontSize,
                                         bounds,
@@ -1740,6 +1741,9 @@ impl TridentUiView {
 impl Render for TridentUiView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let scale = self.theme_scale();
+        let drag_for_move = self.active_drag.clone();
+        let drag_for_up = self.active_drag.clone();
+        let view_for_move = cx.entity().downgrade();
 
         div()
             .id("trident-root")
@@ -1751,22 +1755,37 @@ impl Render for TridentUiView {
             .font_family(scale.font_family.clone())
             .font_weight(scale.font_weight)
             .text_color(Palette::text_primary())
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                if let Some((slider, bounds)) = this.active_drag {
-                    this.apply_slider_position(slider, bounds, ev.position, cx);
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| {
-                    this.active_drag = None;
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| {
-                    this.active_drag = None;
-                }),
+            // Window-level capture listeners keep slider dragging working even inside
+            // `.occlude()` overlays (such as the settings drawer) or outside narrow tracks.
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        let drag_move = drag_for_move.clone();
+                        let view_move = view_for_move.clone();
+                        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Capture {
+                                if let Some((slider, bounds)) = drag_move.get() {
+                                    let _ = view_move.update(cx, |this, cx| {
+                                        this.apply_slider_position(slider, bounds, ev.position, cx);
+                                    });
+                                }
+                            }
+                        });
+
+                        let drag_up = drag_for_up.clone();
+                        window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, _| {
+                            if phase == DispatchPhase::Capture
+                                && ev.button == MouseButton::Left
+                                && drag_up.get().is_some()
+                            {
+                                drag_up.set(None);
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_0(),
             )
             .child(self.render_titlebar(&scale, cx))
             .child(self.render_profile_bar(&scale, cx))
@@ -1805,7 +1824,7 @@ impl Render for TridentUiView {
                             self.slider_bounds.main_scroll.clone(),
                             move |ev, bounds, _, cx| {
                                 view.update(cx, |this, cx| {
-                                    this.active_drag = Some((ActiveSlider::MainScroll, bounds));
+                                    this.active_drag.set(Some((ActiveSlider::MainScroll, bounds)));
                                     this.apply_slider_position(
                                         ActiveSlider::MainScroll,
                                         bounds,
