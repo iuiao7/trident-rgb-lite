@@ -6,7 +6,7 @@
 //! - Borderless split lighting studio paired with a pinned bottom action bar
 //! - On-demand `--ui` process spawned by `--tray`, releasing 100% of GPU memory on close
 
-mod hex_input;
+mod text_input;
 mod theme;
 mod widgets;
 
@@ -33,9 +33,10 @@ use crate::probe;
 use crate::startup::{is_auto_start_enabled, set_auto_start};
 use crate::tray::{notify_tray, UI_WINDOW_TITLE, WM_APP_EXIT};
 
-use self::hex_input::{register_hex_input_key_bindings, HexInput, HexInputEvent};
+use self::text_input::{register_text_input_key_bindings, LineInput, LineInputEvent};
 use self::theme::{
-    discover_available_fonts, preload_custom_fonts, rgb_to_hsla, rgba_to_hsla, Palette, ThemeScale,
+    discover_available_fonts, preload_custom_fonts, rgb_to_hsla, rgba_to_hsla, search_system_fonts,
+    Palette, ThemeScale,
 };
 use self::widgets::{
     fraction_to_u8, pill_button, slider_fraction_from_x, slider_row, stage_mobo_card,
@@ -86,7 +87,8 @@ struct TridentUiView {
     aura: Option<AuraMainboardController<HidapiAuraTransport>>,
     mobo_status: String,
     selected_led: usize,
-    hex_input: Entity<HexInput>,
+    hex_input: Entity<LineInput>,
+    font_input: Entity<LineInput>,
     slider_bounds: SliderBounds,
     active_drag: Option<(ActiveSlider, Bounds<Pixels>)>,
     settings_open: bool,
@@ -148,10 +150,37 @@ impl TridentUiView {
         };
 
         let first_color = state.effective_selected_config().colors[0];
-        let hex_input = cx.new(|cx| HexInput::new(first_color, cx));
-        let hex_sub = cx.subscribe(&hex_input, |this, _, ev: &HexInputEvent, cx| {
-            let HexInputEvent::ColorChanged(rgb) = *ev;
-            this.apply_selected_color(rgb, false, cx);
+        let hex_input = cx.new(|cx| {
+            LineInput::new(
+                "hex-input-box",
+                format_hex(first_color),
+                "#00B4FF",
+                7,
+                Some(px(102.0)),
+                cx,
+            )
+        });
+        let hex_sub = cx.subscribe(&hex_input, |this, _, ev: &LineInputEvent, cx| {
+            let (LineInputEvent::Changed(text) | LineInputEvent::Submitted(text)) = ev;
+            if let Some(rgb) = parse_hex(text) {
+                this.apply_selected_color(rgb, false, cx);
+            }
+        });
+
+        let initial_font = state.draft.font_name.clone();
+        let font_input = cx.new(|cx| {
+            LineInput::new(
+                "font-input-box",
+                initial_font,
+                "输入系统字体名 (回车应用)",
+                64,
+                None,
+                cx,
+            )
+        });
+        let font_sub = cx.subscribe(&font_input, |this, _, ev: &LineInputEvent, cx| match ev {
+            LineInputEvent::Changed(_) => cx.notify(),
+            LineInputEvent::Submitted(name) => this.apply_custom_font(name, cx),
         });
         let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
@@ -177,6 +206,7 @@ impl TridentUiView {
             mobo_status,
             selected_led: 0,
             hex_input,
+            font_input,
             slider_bounds: SliderBounds::default(),
             active_drag: None,
             settings_open: false,
@@ -189,7 +219,7 @@ impl TridentUiView {
             main_scroll_handle: ScrollHandle::new(),
             mode_scroll_handle: ScrollHandle::new(),
             preview_task: None,
-            _subscriptions: vec![hex_sub, activation_sub],
+            _subscriptions: vec![hex_sub, font_sub, activation_sub],
         }
     }
 
@@ -226,7 +256,27 @@ impl TridentUiView {
             .get(self.selected_led)
             .copied()
             .unwrap_or(stick.colors[0]);
-        self.hex_input.update(cx, |input, cx| input.sync_color(color, cx));
+        let hex = format_hex(color);
+        self.hex_input.update(cx, |input, cx| input.sync_text(&hex, cx));
+    }
+
+    fn apply_custom_font(&mut self, raw_name: &str, cx: &mut Context<Self>) {
+        let trimmed = raw_name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        // Prefer exact installed system font casing when matched case-insensitively.
+        let resolved_name = self
+            .system_font_names
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(trimmed))
+            .cloned()
+            .unwrap_or_else(|| trimmed.to_string());
+        self.font_input
+            .update(cx, |input, cx| input.sync_text(&resolved_name, cx));
+        self.save_global_flags(|c| c.font_name = resolved_name.clone());
+        self.last_message = Some(format!("已切换界面字体: {resolved_name}"));
+        cx.notify();
     }
 
     fn schedule_debounced_preview(&mut self, cx: &mut Context<Self>) {
@@ -315,7 +365,8 @@ impl TridentUiView {
             stick.colors[led_idx] = color;
         }
         if sync_hex_box {
-            self.hex_input.update(cx, |input, cx| input.sync_color(color, cx));
+            let hex = format_hex(color);
+            self.hex_input.update(cx, |input, cx| input.sync_text(&hex, cx));
         }
         self.schedule_debounced_preview(cx);
         cx.notify();
@@ -1367,7 +1418,7 @@ impl TridentUiView {
             )
     }
 
-    fn render_settings_drawer(&self, scale: &ThemeScale, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_settings_drawer(&mut self, scale: &ThemeScale, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
         let auto_start = self.state.draft.auto_start;
         let min_to_tray = self.state.draft.minimize_to_tray_on_close;
@@ -1375,12 +1426,23 @@ impl TridentUiView {
         let current_font = self.state.draft.font_name.clone();
         let font_size = self.state.draft.font_size;
 
+        let font_input_size = scale.xs();
+        let font_input_family = scale.font_family.clone();
+        let typed_font = self.font_input.read(cx).text().to_string();
+        self.font_input.update(cx, |input, _| {
+            input.configure(true, font_input_size, font_input_family);
+        });
+        let font_matches = search_system_fonts(&typed_font, &self.system_font_names, 4);
+
         div()
             .id("settings-drawer")
+            .occlude()
             .absolute()
             .top(px(42.0))
             .right(px(12.0))
-            .w(px(340.0))
+            .w(px(356.0))
+            .max_h(px(540.0))
+            .overflow_y_scroll()
             .p(px(14.0))
             .rounded(px(10.0))
             .bg(Palette::bg_elevated())
@@ -1393,6 +1455,9 @@ impl TridentUiView {
                 spread_radius: px(2.0),
                 inset: false,
             }])
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
             .flex()
             .flex_col()
             .gap(px(10.0))
@@ -1537,15 +1602,74 @@ impl TridentUiView {
                                     scale.xs(),
                                     move |_, cx| {
                                         view.update(cx, |this, cx| {
-                                            this.save_global_flags(|c| {
-                                                c.font_name = name.to_string()
-                                            });
-                                            cx.notify();
+                                            this.apply_custom_font(name, cx);
                                         });
                                     },
                                 )
                             })),
                     )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(scale.xs())
+                                    .text_color(Palette::text_secondary())
+                                    .child("自定义:"),
+                            )
+                            .child(self.font_input.clone())
+                            .child({
+                                let view = entity.clone();
+                                pill_button(
+                                    "btn-apply-custom-font",
+                                    "应用",
+                                    PillTone::Normal,
+                                    true,
+                                    scale.xs(),
+                                    move |_, cx| {
+                                        view.update(cx, |this, cx| {
+                                            let typed = this.font_input.read(cx).text().to_string();
+                                            this.apply_custom_font(&typed, cx);
+                                        });
+                                    },
+                                )
+                            }),
+                    )
+                    .when(!font_matches.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .gap(px(4.0))
+                                .children(font_matches.into_iter().enumerate().map(
+                                    |(idx, matched)| {
+                                        let view = entity.clone();
+                                        let label = matched.clone();
+                                        let is_curr = matched.eq_ignore_ascii_case(&current_font);
+                                        pill_button(
+                                            format!("font-match-{idx}"),
+                                            label,
+                                            if is_curr {
+                                                PillTone::Selected
+                                            } else {
+                                                PillTone::Ghost
+                                            },
+                                            true,
+                                            scale.xs(),
+                                            move |_, cx| {
+                                                view.update(cx, |this, cx| {
+                                                    this.apply_custom_font(&matched, cx);
+                                                });
+                                            },
+                                        )
+                                    },
+                                )),
+                        )
+                    })
                     .child({
                         let view = entity.clone();
                         slider_row(
@@ -1695,7 +1819,25 @@ impl Render for TridentUiView {
             )
             .child(self.render_sticky_footer(&scale, cx))
             .when(self.settings_open, |d| {
-                d.child(self.render_settings_drawer(&scale, cx))
+                d.child(
+                    div()
+                        .id("settings-backdrop")
+                        .occlude()
+                        .absolute()
+                        .top(px(38.0))
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.settings_open = false;
+                                cx.notify();
+                            }),
+                        ),
+                )
+                .child(self.render_settings_drawer(&scale, cx))
             })
     }
 }
@@ -1723,7 +1865,7 @@ pub fn run_ui_window() -> Result<(), String> {
 
     application().run(move |cx: &mut App| {
         preload_custom_fonts(cx);
-        register_hex_input_key_bindings(cx);
+        register_text_input_key_bindings(cx);
 
         let bounds = Bounds::centered(None, size(px(900.0), px(620.0)), cx);
         let options = WindowOptions {
@@ -1762,7 +1904,7 @@ pub fn run_ui_window() -> Result<(), String> {
 mod tests {
     use gpui::{bounds, point, size};
 
-    use super::theme::{resolve_dwrite_font, ThemeScale};
+    use super::theme::{resolve_dwrite_font, search_system_fonts, ThemeScale};
     use super::widgets::{fraction_to_u8, scrollbar_thumb_fractions, slider_fraction_from_x};
     use super::*;
 
@@ -1775,8 +1917,8 @@ mod tests {
     }
 
     #[test]
-    fn test_hex_input_key_bindings_parse_cleanly() {
-        let bindings = super::hex_input::build_hex_input_key_bindings();
+    fn test_text_input_key_bindings_parse_cleanly() {
+        let bindings = super::text_input::build_text_input_key_bindings();
         assert!(!bindings.is_empty());
     }
 
@@ -1800,10 +1942,21 @@ mod tests {
 
     #[test]
     fn test_resolve_dwrite_font_maps_and_falls_back_cleanly() {
-        let fonts = vec!["Microsoft YaHei".to_string(), "DengXian".to_string()];
+        let fonts = vec![
+            "Microsoft YaHei".to_string(),
+            "DengXian".to_string(),
+            "JetBrains Mono".to_string(),
+        ];
         let (fam, weight) = resolve_dwrite_font("微软雅黑粗体", &fonts);
         assert_eq!(fam, "Microsoft YaHei");
         assert_eq!(weight, gpui::FontWeight::BOLD);
+
+        let (custom_fam, custom_weight) = resolve_dwrite_font("jetbrains mono", &fonts);
+        assert_eq!(custom_fam, "JetBrains Mono");
+        assert_eq!(custom_weight, gpui::FontWeight::NORMAL);
+
+        let matches = search_system_fonts("mono", &fonts, 4);
+        assert_eq!(matches, vec!["JetBrains Mono".to_string()]);
 
         let scale = ThemeScale::new("等线", 28, &fonts);
         assert_eq!(scale.base_px, 22.0);

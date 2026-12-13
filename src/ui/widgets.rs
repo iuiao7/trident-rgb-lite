@@ -126,6 +126,7 @@ pub fn toggle_switch(
         .when(enabled, |d| {
             d.cursor_pointer()
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
                     on_toggle(window, cx);
                 })
         })
@@ -234,6 +235,7 @@ pub fn pill_button(
             d.cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
                     on_click(window, cx);
                 })
         })
@@ -659,6 +661,7 @@ pub fn slider_row(
                 .when(spec.enabled, |d| {
                     d.cursor_pointer()
                         .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                            cx.stop_propagation();
                             let bounds = bounds_for_down.get();
                             on_start_drag(ev, bounds, window, cx);
                         })

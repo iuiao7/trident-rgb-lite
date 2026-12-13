@@ -154,36 +154,69 @@ pub fn preload_custom_fonts(cx: &App) {
     }
 }
 
-/// Maps a Chinese preset display name to a DirectWrite font family and weight,
-/// falling back gracefully if the OS reports localized names or omits a font.
+/// Maps a preset display name or custom installed font family name to a DirectWrite
+/// font family and weight, falling back gracefully if missing.
 pub fn resolve_dwrite_font(
     preferred_name: &str,
     system_fonts: &[String],
-) -> (&'static str, FontWeight) {
-    let entry = FONT_CANDIDATES
+) -> (String, FontWeight) {
+    let trimmed = preferred_name.trim();
+    if let Some(&(display, dwrite_name, _, weight)) = FONT_CANDIDATES
         .iter()
-        .find(|(display, _, _, _)| *display == preferred_name)
-        .copied()
-        .unwrap_or(FONT_CANDIDATES[0]);
-
-    let (display, dwrite_name, _, weight) = entry;
-    if system_fonts.is_empty() {
-        return (dwrite_name, weight);
+        .find(|(display, _, _, _)| *display == trimmed)
+    {
+        if system_fonts.is_empty()
+            || system_fonts.iter().any(|name| name.eq_ignore_ascii_case(dwrite_name))
+        {
+            return (dwrite_name.to_string(), weight);
+        }
+        if system_fonts.iter().any(|name| name == display) {
+            return (display.to_string(), weight);
+        }
     }
 
-    if system_fonts.iter().any(|name| name.eq_ignore_ascii_case(dwrite_name)) {
-        return (dwrite_name, weight);
+    if !trimmed.is_empty() {
+        if let Some(matched) = system_fonts
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(trimmed))
+        {
+            return (matched.clone(), FontWeight::NORMAL);
+        }
+        if system_fonts.is_empty() {
+            return (trimmed.to_string(), FontWeight::NORMAL);
+        }
     }
-    if system_fonts.iter().any(|name| name == display) {
-        return (display, weight);
+
+    if system_fonts
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case("Microsoft YaHei"))
+    {
+        return ("Microsoft YaHei".to_string(), FontWeight::NORMAL);
     }
     if system_fonts
         .iter()
         .any(|name| name.eq_ignore_ascii_case("Microsoft YaHei UI"))
     {
-        return ("Microsoft YaHei UI", weight);
+        return ("Microsoft YaHei UI".to_string(), FontWeight::NORMAL);
     }
-    (".SystemUIFont", weight)
+    (".SystemUIFont".to_string(), FontWeight::NORMAL)
+}
+
+/// Returns up to `limit` installed system font families matching `query` case-insensitively.
+pub fn search_system_fonts(query: &str, system_fonts: &[String], limit: usize) -> Vec<String> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let mut matches: Vec<String> = system_fonts
+        .iter()
+        .filter(|name| name.to_lowercase().contains(&needle))
+        .cloned()
+        .collect();
+    matches.sort();
+    matches.dedup();
+    matches.truncate(limit);
+    matches
 }
 
 /// Converts a 3-byte RGB tuple to GPUI `Hsla`.
