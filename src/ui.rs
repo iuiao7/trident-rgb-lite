@@ -19,8 +19,8 @@ use std::time::{Duration, Instant, SystemTime};
 use gpui::{
     canvas, div, img, point, prelude::*, px, size, App, BoxShadow, Bounds, Context,
     DispatchPhase, Entity, Image, ImageFormat, MouseButton, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, ScrollHandle, Subscription, Task, TitlebarOptions, Window, WindowBounds,
-    WindowControlArea, WindowOptions,
+    Pixels, Point, ScrollHandle, Subscription, Task, TitlebarOptions, Window, WindowAppearance,
+    WindowBounds, WindowControlArea, WindowOptions,
 };
 use gpui_platform::application;
 
@@ -97,6 +97,7 @@ struct TridentUiView {
     tray_exit_notified: bool,
     available_fonts: Vec<&'static str>,
     system_font_names: Vec<String>,
+    system_appearance: WindowAppearance,
     app_icon: Arc<Image>,
     main_scroll_handle: ScrollHandle,
     mode_scroll_handle: ScrollHandle,
@@ -187,6 +188,11 @@ impl TridentUiView {
                 this.reload_if_modified_externally(cx);
             }
         });
+        let appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
+            this.system_appearance = window.appearance();
+            cx.notify();
+        });
+        let system_appearance = window.appearance();
         let view_weak = cx.entity().downgrade();
         window.on_window_should_close(cx, move |_, cx| {
             let _ = view_weak.update(cx, |view, _| view.handle_window_closing());
@@ -215,17 +221,19 @@ impl TridentUiView {
             tray_exit_notified: false,
             available_fonts,
             system_font_names,
+            system_appearance,
             app_icon,
             main_scroll_handle: ScrollHandle::new(),
             mode_scroll_handle: ScrollHandle::new(),
             preview_task: None,
-            _subscriptions: vec![hex_sub, font_sub, activation_sub],
+            _subscriptions: vec![hex_sub, font_sub, activation_sub, appearance_sub],
         }
     }
 
     fn theme_scale(&self) -> ThemeScale {
         ThemeScale::new(
             self.state.draft.theme,
+            self.system_appearance,
             &self.state.draft.font_name,
             self.state.draft.font_size,
             &self.system_font_names,
@@ -511,7 +519,7 @@ impl TridentUiView {
                         let view = entity.clone();
                         pill_button(
                             "btn-cycle-theme",
-                            format!("◐ {}", theme.label_zh()),
+                            format!("{} {}", theme.icon_prefix(), theme.label_zh()),
                             PillTone::Ghost,
                             true,
                             scale.xs(),
@@ -2007,7 +2015,7 @@ pub fn run_ui_window() -> Result<(), String> {
 mod tests {
     use gpui::{bounds, point, size};
 
-    use super::theme::{resolve_dwrite_font, search_system_fonts, ThemeScale};
+    use super::theme::{resolve_dwrite_font, search_system_fonts, Palette, ThemeScale};
     use super::widgets::{fraction_to_u8, scrollbar_thumb_fractions, slider_fraction_from_x};
     use super::*;
 
@@ -2061,11 +2069,29 @@ mod tests {
         let matches = search_system_fonts("mono", &fonts, 4);
         assert_eq!(matches, vec!["JetBrains Mono".to_string()]);
 
-        let scale = ThemeScale::new(UiTheme::Obsidian, "等线", 28, &fonts);
+        let scale = ThemeScale::new(
+            UiTheme::System,
+            WindowAppearance::Dark,
+            "等线",
+            28,
+            &fonts,
+        );
         assert_eq!(scale.base_px, 22.0);
         assert_eq!(scale.font_family.as_ref(), "DengXian");
-        assert_eq!(UiTheme::Obsidian.next(), UiTheme::FrostLight);
-        assert_eq!(UiTheme::FrostLight.next(), UiTheme::RogCrimson);
-        assert_eq!(UiTheme::RogCrimson.next(), UiTheme::Obsidian);
+        assert_eq!(
+            Palette::for_theme(UiTheme::System, WindowAppearance::Light).bg_surface,
+            Palette::light().bg_surface
+        );
+        assert_eq!(
+            Palette::for_theme(UiTheme::System, WindowAppearance::Dark).bg_surface,
+            Palette::dark().bg_surface
+        );
+        assert_eq!(
+            Palette::for_theme(UiTheme::Light, WindowAppearance::Dark).bg_surface,
+            Palette::light().bg_surface
+        );
+        assert_eq!(UiTheme::System.next(), UiTheme::Light);
+        assert_eq!(UiTheme::Light.next(), UiTheme::Dark);
+        assert_eq!(UiTheme::Dark.next(), UiTheme::System);
     }
 }

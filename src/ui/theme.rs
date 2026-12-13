@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::path::Path;
 
-use gpui::{px, rgb, rgba, App, FontWeight, Hsla, Pixels, SharedString};
+use gpui::{px, rgb, rgba, App, FontWeight, Hsla, Pixels, SharedString, WindowAppearance};
 
 use crate::config::UiTheme;
 
@@ -62,96 +62,86 @@ pub struct Palette {
 }
 
 impl Palette {
-    /// Returns the color palette for the requested [`UiTheme`].
-    pub fn for_theme(theme: UiTheme) -> Self {
-        match theme {
-            UiTheme::Obsidian => Self {
-                bg_titlebar: rgb(0x08090C).into(),
-                bg_surface: rgb(0x111318).into(),
-                bg_elevated: rgb(0x181B22).into(),
-                bg_inset: rgb(0x0D0F13).into(),
-                bg_control: rgb(0x1C2029).into(),
-                bg_control_hover: rgb(0x252A36).into(),
-                hairline: rgb(0x212530).into(),
-                hairline_strong: rgb(0x323847).into(),
-                text_primary: rgb(0xF1F4F9).into(),
-                text_secondary: rgb(0x9AA3B5).into(),
-                text_muted: rgb(0x636C7E).into(),
-                accent: rgb(0x38BDF8).into(),
-                accent_soft: rgba(0x38BDF822).into(),
-                accent_border: rgba(0x38BDF878).into(),
-                accent_on: rgb(0x061018).into(),
-                secondary_accent: rgb(0xA78BFA).into(),
-                danger: rgb(0xF43F5E).into(),
-                danger_soft: rgba(0xF43F5E24).into(),
-                ok: rgb(0x22C55E).into(),
-                warn: rgb(0xF59E0B).into(),
-                ram_metal_top: rgb(0x21252E).into(),
-                ram_metal_bottom: rgb(0x13161C).into(),
-                led_off_rgb: [22, 25, 33],
-                led_selection_border: rgb(0xFFFFFF).into(),
-                led_unselected_border: rgba(0xFFFFFF20).into(),
-                shadow_tint: rgba(0x000000BE).into(),
-                scrollbar_track: rgba(0xFFFFFF0A).into(),
-            },
-            UiTheme::FrostLight => Self {
-                bg_titlebar: rgb(0xE9EDF3).into(),
-                bg_surface: rgb(0xF4F6FA).into(),
-                bg_elevated: rgb(0xFFFFFF).into(),
-                bg_inset: rgb(0xE6EBF2).into(),
-                bg_control: rgb(0xEBEEF4).into(),
-                bg_control_hover: rgb(0xDDE3EC).into(),
-                hairline: rgb(0xD4DCE8).into(),
-                hairline_strong: rgb(0xB6C2D4).into(),
-                text_primary: rgb(0x111827).into(),
-                text_secondary: rgb(0x4B5565).into(),
-                text_muted: rgb(0x7B8698).into(),
-                accent: rgb(0x0284C7).into(),
-                accent_soft: rgba(0x0284C71F).into(),
-                accent_border: rgba(0x0284C770).into(),
-                accent_on: rgb(0xFFFFFF).into(),
-                secondary_accent: rgb(0x7C3AED).into(),
-                danger: rgb(0xE11D48).into(),
-                danger_soft: rgba(0xE11D481A).into(),
-                ok: rgb(0x16A34A).into(),
-                warn: rgb(0xD97706).into(),
-                ram_metal_top: rgb(0xE8EDF4).into(),
-                ram_metal_bottom: rgb(0xD4DCE8).into(),
-                led_off_rgb: [196, 204, 218],
-                led_selection_border: rgb(0x0F172A).into(),
-                led_unselected_border: rgba(0x0F172A2E).into(),
-                shadow_tint: rgba(0x0F172A33).into(),
-                scrollbar_track: rgba(0x0F172A12).into(),
-            },
-            UiTheme::RogCrimson => Self {
-                bg_titlebar: rgb(0x0A080A).into(),
-                bg_surface: rgb(0x120F13).into(),
-                bg_elevated: rgb(0x1A151B).into(),
-                bg_inset: rgb(0x0E0B0F).into(),
-                bg_control: rgb(0x211A22).into(),
-                bg_control_hover: rgb(0x2D232E).into(),
-                hairline: rgb(0x2B212C).into(),
-                hairline_strong: rgb(0x433245).into(),
-                text_primary: rgb(0xF7F1F3).into(),
-                text_secondary: rgb(0xB8A5AE).into(),
-                text_muted: rgb(0x7C6872).into(),
-                accent: rgb(0xF43F5E).into(),
-                accent_soft: rgba(0xF43F5E24).into(),
-                accent_border: rgba(0xF43F5E85).into(),
-                accent_on: rgb(0xFFFFFF).into(),
-                secondary_accent: rgb(0xFB923C).into(),
-                danger: rgb(0xFB7185).into(),
-                danger_soft: rgba(0xFB718524).into(),
-                ok: rgb(0x22C55E).into(),
-                warn: rgb(0xFBBF24).into(),
-                ram_metal_top: rgb(0x261D22).into(),
-                ram_metal_bottom: rgb(0x151014).into(),
-                led_off_rgb: [30, 22, 26],
-                led_selection_border: rgb(0xFFFFFF).into(),
-                led_unselected_border: rgba(0xFFFFFF22).into(),
-                shadow_tint: rgba(0x000000C8).into(),
-                scrollbar_track: rgba(0xFFFFFF0C).into(),
-            },
+    /// Resolves the active dark or light palette from [`UiTheme`] and host [`WindowAppearance`].
+    pub fn for_theme(theme: UiTheme, system_appearance: WindowAppearance) -> Self {
+        let is_dark = match theme {
+            UiTheme::System => !matches!(
+                system_appearance,
+                WindowAppearance::Light | WindowAppearance::VibrantLight
+            ),
+            UiTheme::Light => false,
+            UiTheme::Dark => true,
+        };
+        if is_dark {
+            Self::dark()
+        } else {
+            Self::light()
+        }
+    }
+
+    /// Dark obsidian anodized hardware console palette.
+    pub fn dark() -> Self {
+        Self {
+            bg_titlebar: rgb(0x08090C).into(),
+            bg_surface: rgb(0x111318).into(),
+            bg_elevated: rgb(0x181B22).into(),
+            bg_inset: rgb(0x0D0F13).into(),
+            bg_control: rgb(0x1C2029).into(),
+            bg_control_hover: rgb(0x252A36).into(),
+            hairline: rgb(0x212530).into(),
+            hairline_strong: rgb(0x323847).into(),
+            text_primary: rgb(0xF1F4F9).into(),
+            text_secondary: rgb(0x9AA3B5).into(),
+            text_muted: rgb(0x636C7E).into(),
+            accent: rgb(0x38BDF8).into(),
+            accent_soft: rgba(0x38BDF822).into(),
+            accent_border: rgba(0x38BDF878).into(),
+            accent_on: rgb(0x061018).into(),
+            secondary_accent: rgb(0xA78BFA).into(),
+            danger: rgb(0xF43F5E).into(),
+            danger_soft: rgba(0xF43F5E24).into(),
+            ok: rgb(0x22C55E).into(),
+            warn: rgb(0xF59E0B).into(),
+            ram_metal_top: rgb(0x21252E).into(),
+            ram_metal_bottom: rgb(0x13161C).into(),
+            led_off_rgb: [22, 25, 33],
+            led_selection_border: rgb(0xFFFFFF).into(),
+            led_unselected_border: rgba(0xFFFFFF20).into(),
+            shadow_tint: rgba(0x000000BE).into(),
+            scrollbar_track: rgba(0xFFFFFF0A).into(),
+        }
+    }
+
+    /// Light machined aluminum hardware console palette.
+    pub fn light() -> Self {
+        Self {
+            bg_titlebar: rgb(0xE9EDF3).into(),
+            bg_surface: rgb(0xF4F6FA).into(),
+            bg_elevated: rgb(0xFFFFFF).into(),
+            bg_inset: rgb(0xE6EBF2).into(),
+            bg_control: rgb(0xEBEEF4).into(),
+            bg_control_hover: rgb(0xDDE3EC).into(),
+            hairline: rgb(0xD4DCE8).into(),
+            hairline_strong: rgb(0xB6C2D4).into(),
+            text_primary: rgb(0x111827).into(),
+            text_secondary: rgb(0x4B5565).into(),
+            text_muted: rgb(0x7B8698).into(),
+            accent: rgb(0x0284C7).into(),
+            accent_soft: rgba(0x0284C71F).into(),
+            accent_border: rgba(0x0284C770).into(),
+            accent_on: rgb(0xFFFFFF).into(),
+            secondary_accent: rgb(0x7C3AED).into(),
+            danger: rgb(0xE11D48).into(),
+            danger_soft: rgba(0xE11D481A).into(),
+            ok: rgb(0x16A34A).into(),
+            warn: rgb(0xD97706).into(),
+            ram_metal_top: rgb(0xE8EDF4).into(),
+            ram_metal_bottom: rgb(0xD4DCE8).into(),
+            led_off_rgb: [196, 204, 218],
+            led_selection_border: rgb(0x0F172A).into(),
+            led_unselected_border: rgba(0x0F172A2E).into(),
+            shadow_tint: rgba(0x0F172A33).into(),
+            scrollbar_track: rgba(0x0F172A12).into(),
         }
     }
 }
@@ -166,9 +156,10 @@ pub struct ThemeScale {
 }
 
 impl ThemeScale {
-    /// Builds a typography scale and palette for the requested theme, font preset, and size (`12..=22`).
+    /// Builds a typography scale and palette for the requested theme, OS appearance, font preset, and size (`12..=22`).
     pub fn new(
         theme: UiTheme,
+        system_appearance: WindowAppearance,
         font_name: &str,
         font_size: u8,
         available_system_fonts: &[String],
@@ -176,7 +167,7 @@ impl ThemeScale {
         let base_px = f32::from(font_size.clamp(12, 22));
         let (family, weight) = resolve_dwrite_font(font_name, available_system_fonts);
         Self {
-            palette: Palette::for_theme(theme),
+            palette: Palette::for_theme(theme, system_appearance),
             font_family: SharedString::from(family),
             font_weight: weight,
             base_px,

@@ -11,7 +11,6 @@ use gpui::{
     SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
 };
 
-use crate::config::UiTheme;
 use super::theme::Palette;
 
 actions!(
@@ -120,7 +119,7 @@ impl LineInput {
             enabled: true,
             text_size: px(14.0),
             font_family: "Microsoft YaHei".into(),
-            palette: Palette::for_theme(UiTheme::Obsidian),
+            palette: Palette::dark(),
         }
     }
 
