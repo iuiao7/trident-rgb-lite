@@ -1,8 +1,10 @@
-//! GPU-accelerated Simplified Chinese GPUI window for TridentRGB Lite.
+//! GPU-accelerated Simplified Chinese GPUI studio window for TridentRGB Lite.
 //!
-//! Runs as an on-demand child process launched by the pure-Win32 `--tray` daemon
-//! so closing the window releases 100% of GPU and UI memory while keeping tray
-//! idle overhead near zero.
+//! Designed with an anodized obsidian hardware-console hierarchy:
+//! - Minimal titlebar with live hardware telemetry dots and a collapsible settings drawer
+//! - Unified Hardware Stage where both DDR5 modules and Aura headers are directly clickable
+//! - Borderless split lighting studio paired with a pinned bottom action bar
+//! - On-demand `--ui` process spawned by `--tray`, releasing 100% of GPU memory on close
 
 mod hex_input;
 mod theme;
@@ -15,10 +17,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{
-    div, img, linear_color_stop, linear_gradient, point, prelude::*, px, size, App, Bounds,
-    Context, Entity, Image, ImageFormat, MouseButton, MouseMoveEvent, Pixels, Point,
-    ScrollHandle, Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowControlArea,
-    WindowOptions,
+    div, img, point, prelude::*, px, size, App, BoxShadow, Bounds, Context, Entity, Image,
+    ImageFormat, MouseButton, MouseMoveEvent, Pixels, Point, ScrollHandle, Subscription, Task,
+    TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowOptions,
 };
 use gpui_platform::application;
 
@@ -34,11 +35,12 @@ use crate::tray::{notify_tray, UI_WINDOW_TITLE, WM_APP_EXIT};
 
 use self::hex_input::{register_hex_input_key_bindings, HexInput, HexInputEvent};
 use self::theme::{
-    discover_available_fonts, preload_custom_fonts, rgb_to_hsla, Palette, ThemeScale,
+    discover_available_fonts, preload_custom_fonts, rgb_to_hsla, rgba_to_hsla, Palette, ThemeScale,
 };
 use self::widgets::{
-    fraction_to_u8, mobo_aura_visual, pill_button, ram_module_visual, slider_fraction_from_x,
-    slider_row, status_badge, toggle_switch, vertical_scrollbar, PillTone, SliderSpec,
+    fraction_to_u8, pill_button, slider_fraction_from_x, slider_row, stage_mobo_card,
+    stage_ram_card, sync_link_bridge, titlebar_telemetry_dot, toggle_switch, vertical_scrollbar,
+    zoomed_led_strip, PillTone, SliderSpec,
 };
 
 const QUICK_SWATCHES: &[(&str, [u8; 3])] = &[
@@ -87,7 +89,7 @@ struct TridentUiView {
     hex_input: Entity<HexInput>,
     slider_bounds: SliderBounds,
     active_drag: Option<(ActiveSlider, Bounds<Pixels>)>,
-    font_menu_open: bool,
+    settings_open: bool,
     last_message: Option<String>,
     allow_exit_tray: bool,
     tray_exit_notified: bool,
@@ -177,7 +179,7 @@ impl TridentUiView {
             hex_input,
             slider_bounds: SliderBounds::default(),
             active_drag: None,
-            font_menu_open: false,
+            settings_open: false,
             last_message: None,
             allow_exit_tray: false,
             tray_exit_notified: false,
@@ -230,7 +232,7 @@ impl TridentUiView {
     fn schedule_debounced_preview(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
         self.state.mark_edited(now);
-        // Cancel any earlier pending preview timer by dropping the old Task handle.
+        // Dropping an un-awaited Task cancels any superseded preview debounce timer.
         self.preview_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(DEBOUNCE_PREVIEW_WAIT + Duration::from_millis(5))
@@ -403,143 +405,144 @@ impl TridentUiView {
     }
 
     fn render_titlebar(&self, scale: &ThemeScale, cx: &mut Context<Self>) -> impl IntoElement {
+        let entity = cx.entity();
+        let ram_ok = !self.sticks.is_empty();
+        let mobo_ok = self.aura.is_some();
+
         div()
-            .flex()
-            .flex_col()
+            .h(px(38.0))
+            .px(px(14.0))
             .bg(Palette::bg_titlebar())
             .border_b_1()
-            .border_color(Palette::border_subtle())
-            // Top subtle RGB spectrum accent strip
+            .border_color(Palette::hairline())
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
             .child(
                 div()
-                    .h(px(2.0))
-                    .w_full()
-                    .window_control_area(WindowControlArea::Drag)
-                    .bg(linear_gradient(
-                        90.0,
-                        linear_color_stop(Palette::accent(), 0.0),
-                        linear_color_stop(Palette::purple_accent(), 1.0),
-                    )),
-            )
-            .child(
-                div()
-                    .h(px(38.0))
-                    .px(px(14.0))
+                    .id("titlebar-drag-area")
+                    .flex_1()
+                    .h_full()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .justify_between()
+                    .gap(px(9.0))
+                    .window_control_area(WindowControlArea::Drag)
+                    .child(img(self.app_icon.clone()).w(px(18.0)).h(px(18.0)))
                     .child(
                         div()
-                            .id("titlebar-drag-area")
-                            .flex_1()
-                            .h_full()
+                            .text_size(scale.base())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(Palette::text_primary())
+                            .child("TridentRGB Lite"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(titlebar_telemetry_dot(ram_ok, "内存", scale))
+                    .child(titlebar_telemetry_dot(mobo_ok, "主板", scale))
+                    .child(div().w(px(1.0)).h(px(14.0)).mx(px(2.0)).bg(Palette::hairline()))
+                    .child({
+                        let view = entity;
+                        pill_button(
+                            "btn-open-settings",
+                            "⚙ 设置",
+                            if self.settings_open {
+                                PillTone::Selected
+                            } else {
+                                PillTone::Ghost
+                            },
+                            true,
+                            scale.xs(),
+                            move |_, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.settings_open = !this.settings_open;
+                                    cx.notify();
+                                });
+                            },
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("win-btn-min")
+                            .w(px(26.0))
+                            .h(px(24.0))
+                            .rounded(px(5.0))
                             .flex()
-                            .flex_row()
                             .items_center()
-                            .gap(px(10.0))
-                            .window_control_area(WindowControlArea::Drag)
-                            .child(img(self.app_icon.clone()).w(px(20.0)).h(px(20.0)))
-                            .child(
-                                div()
-                                    .text_size(scale.base())
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(Palette::text_primary())
-                                    .child("TridentRGB Lite"),
-                            )
-                            .child(
-                                div()
-                                    .px(px(7.0))
-                                    .py(px(1.5))
-                                    .rounded(px(4.0))
-                                    .bg(Palette::accent_soft())
-                                    .border_1()
-                                    .border_color(Palette::accent_border())
-                                    .text_size(scale.xs())
-                                    .text_color(Palette::accent())
-                                    .child("DDR5 & AURA"),
-                            ),
+                            .justify_center()
+                            .text_size(scale.sm())
+                            .text_color(Palette::text_secondary())
+                            .cursor_pointer()
+                            .hover(|s| s.bg(Palette::bg_control_hover()))
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.minimize_window();
+                            })
+                            .child("—"),
                     )
                     .child(
                         div()
+                            .id("win-btn-close")
+                            .w(px(26.0))
+                            .h(px(24.0))
+                            .rounded(px(5.0))
                             .flex()
-                            .flex_row()
                             .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .id("win-btn-min")
-                                    .w(px(28.0))
-                                    .h(px(24.0))
-                                    .rounded(px(5.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(scale.sm())
-                                    .text_color(Palette::text_secondary())
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(Palette::bg_control_hover()))
-                                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                        window.minimize_window();
-                                    })
-                                    .child("—"),
+                            .justify_center()
+                            .text_size(scale.sm())
+                            .text_color(Palette::text_secondary())
+                            .cursor_pointer()
+                            .hover(|s| {
+                                s.bg(Palette::danger_soft()).text_color(Palette::danger())
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, _| {
+                                    this.handle_window_closing();
+                                    window.remove_window();
+                                }),
                             )
-                            .child(
-                                div()
-                                    .id("win-btn-close")
-                                    .w(px(28.0))
-                                    .h(px(24.0))
-                                    .rounded(px(5.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(scale.sm())
-                                    .text_color(Palette::text_secondary())
-                                    .cursor_pointer()
-                                    .hover(|s| {
-                                        s.bg(Palette::danger_soft()).text_color(Palette::danger())
-                                    })
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, window, _| {
-                                            this.handle_window_closing();
-                                            window.remove_window();
-                                        }),
-                                    )
-                                    .child("✕"),
-                            ),
+                            .child("✕"),
                     ),
             )
     }
 
-    fn render_top_bar(&self, scale: &ThemeScale, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_profile_bar(&self, scale: &ThemeScale, cx: &mut Context<Self>) -> impl IntoElement {
         let led_off = self.state.draft.led_off;
         let active_profile = self.state.draft.active_profile;
-        let auto_start = self.state.draft.auto_start;
         let entity = cx.entity();
 
         div()
             .flex()
             .flex_col()
-            .gap(px(8.0))
-            .p(px(12.0))
-            .rounded(px(10.0))
-            .bg(Palette::bg_card())
-            .border_1()
-            .border_color(Palette::border_subtle())
+            .gap(px(6.0))
+            .px(px(16.0))
+            .py(px(8.0))
+            .border_b_1()
+            .border_color(Palette::hairline())
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .gap(px(10.0))
                     .child(
+                        // Unified segmented profile rail
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(px(4.0))
+                            .p(px(3.0))
+                            .rounded(px(8.0))
+                            .bg(Palette::bg_inset())
+                            .border_1()
+                            .border_color(Palette::hairline())
                             .children((0..PROFILE_COUNT).map(|idx| {
                                 let selected = !led_off && active_profile == idx;
                                 let view = entity.clone();
@@ -549,7 +552,7 @@ impl TridentUiView {
                                     if selected {
                                         PillTone::Selected
                                     } else {
-                                        PillTone::Normal
+                                        PillTone::Ghost
                                     },
                                     true,
                                     scale.sm(),
@@ -566,77 +569,41 @@ impl TridentUiView {
                                         });
                                     },
                                 )
-                            }))
-                            .child(div().w(px(1.0)).h(px(18.0)).mx(px(4.0)).bg(Palette::border_subtle()))
-                            .child({
-                                let view = entity.clone();
-                                pill_button(
-                                    "led-off-btn",
-                                    if led_off {
-                                        "一键关灯 (已开启)"
-                                    } else {
-                                        "一键关灯 (LED OFF)"
-                                    },
-                                    if led_off {
-                                        PillTone::DangerActive
-                                    } else {
-                                        PillTone::Danger
-                                    },
-                                    true,
-                                    scale.sm(),
-                                    move |_, cx| {
-                                        view.update(cx, |this, cx| {
-                                            this.state.toggle_led_off();
-                                            let next_off = this.state.draft.led_off;
-                                            this.save_global_flags(|c| c.led_off = next_off);
-                                            this.push_preview_to_hardware();
-                                            cx.notify();
-                                        });
-                                    },
-                                )
-                            }),
+                            })),
                     )
                     .child({
                         let view = entity;
-                        toggle_switch(
-                            "toggle-auto-start",
-                            "开机自启",
-                            auto_start,
+                        pill_button(
+                            "led-off-btn",
+                            if led_off {
+                                "● 已关灯 (点击恢复)"
+                            } else {
+                                "⏻ 一键关灯"
+                            },
+                            if led_off {
+                                PillTone::DangerActive
+                            } else {
+                                PillTone::Danger
+                            },
                             true,
-                            scale,
+                            scale.sm(),
                             move |_, cx| {
                                 view.update(cx, |this, cx| {
-                                    let next = !this.state.draft.auto_start;
-                                    if let Ok(exe) = std::env::current_exe() {
-                                        match set_auto_start(next, &exe) {
-                                            Ok(()) => {
-                                                this.save_global_flags(|c| c.auto_start = next);
-                                            }
-                                            Err(e) => {
-                                                this.last_message = Some(e);
-                                            }
-                                        }
-                                    }
+                                    this.state.toggle_led_off();
+                                    let next_off = this.state.draft.led_off;
+                                    this.save_global_flags(|c| c.led_off = next_off);
+                                    this.push_preview_to_hardware();
                                     cx.notify();
                                 });
                             },
                         )
                     }),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(status_badge(!self.sticks.is_empty(), self.hw_status.clone(), scale))
-                    .child(status_badge(self.aura.is_some(), self.mobo_status.clone(), scale)),
-            )
+            // Only show hardware diagnostic banner if RAM bus/sticks are unavailable.
             .when(self.bus.is_none() || self.sticks.is_empty(), |d| {
                 d.child(
                     div()
-                        .px(px(9.0))
+                        .px(px(10.0))
                         .py(px(4.0))
                         .rounded(px(6.0))
                         .bg(Palette::danger_soft())
@@ -645,139 +612,152 @@ impl TridentUiView {
                         .text_size(scale.xs())
                         .text_color(Palette::danger())
                         .child(format!(
-                            "⚠ 内存灯光通道未就绪（{}）。请确保以管理员权限从 dist 目录运行。",
+                            "⚠ 内存灯光通道未就绪（{}），请确认以管理员身份从 dist 目录启动。",
                             self.hw_status
                         )),
                 )
             })
     }
 
-    fn render_device_bar(&self, scale: &ThemeScale, cx: &mut Context<Self>) -> impl IntoElement {
-        let sync_sticks = self.state.active_profile().sync_sticks;
-        let sync_mobo = self.state.active_profile().sync_mobo;
+    fn render_hardware_stage(&self, scale: &ThemeScale, cx: &mut Context<Self>) -> impl IntoElement {
+        let profile = self.state.active_profile();
+        let sync_sticks = profile.sync_sticks;
+        let sync_mobo = profile.sync_mobo;
+        let led_off = self.state.draft.led_off;
         let selected_target = self.state.selected_target;
         let entity = cx.entity();
+
+        let stick0_cfg = self.state.effective_stick_config(0);
+        let stick1_cfg = self.state.effective_stick_config(1);
+        let mobo_cfg = self.state.effective_mobo_config();
+
+        let stick0_selected = selected_target == TargetDevice::Stick(0)
+            || (sync_sticks && matches!(selected_target, TargetDevice::Stick(_)));
+        let stick1_selected = !sync_sticks && selected_target == TargetDevice::Stick(1);
+        let mobo_selected = !sync_mobo && selected_target == TargetDevice::Motherboard;
+
+        let stick0_led_count = self.sticks.first().map(|s| s.led_count as usize).unwrap_or(8);
+        let stick1_led_count = self.sticks.get(1).map(|s| s.led_count as usize).unwrap_or(8);
+
+        let stick0_sub = if led_off {
+            "已熄灭".to_string()
+        } else {
+            stick0_cfg.mode.label_zh().to_string()
+        };
+        let stick1_sub = if sync_sticks {
+            "同步条 1".to_string()
+        } else if led_off {
+            "已熄灭".to_string()
+        } else {
+            stick1_cfg.mode.label_zh().to_string()
+        };
+        let mobo_sub = if sync_mobo {
+            "同步内存".to_string()
+        } else if led_off {
+            "已熄灭".to_string()
+        } else {
+            mobo_cfg.mode.label_zh().to_string()
+        };
 
         div()
             .flex()
             .flex_row()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap(px(10.0))
-            .px(px(12.0))
-            .py(px(9.0))
-            .rounded(px(10.0))
-            .bg(Palette::bg_card())
-            .border_1()
-            .border_color(Palette::border_subtle())
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(14.0))
-                    .child({
-                        let view = entity.clone();
-                        toggle_switch(
-                            "toggle-sync-sticks",
-                            "同步两条内存",
-                            sync_sticks,
-                            true,
-                            scale,
-                            move |_, cx| {
-                                view.update(cx, |this, cx| {
-                                    let next = !this.state.active_profile().sync_sticks;
-                                    this.state.set_sync_sticks(next);
-                                    this.sync_hex_from_selected_led(cx);
-                                    this.schedule_debounced_preview(cx);
-                                    cx.notify();
-                                });
-                            },
-                        )
-                    })
-                    .child({
-                        let view = entity.clone();
-                        toggle_switch(
-                            "toggle-sync-mobo",
-                            "同步主板与 ARGB",
-                            sync_mobo,
-                            true,
-                            scale,
-                            move |_, cx| {
-                                view.update(cx, |this, cx| {
-                                    let next = !this.state.active_profile().sync_mobo;
-                                    this.state.set_sync_mobo(next);
-                                    this.sync_hex_from_selected_led(cx);
-                                    this.schedule_debounced_preview(cx);
-                                    cx.notify();
-                                });
-                            },
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .children(["内存条 1 (左)", "内存条 2 (右)"].into_iter().enumerate().map(
-                        |(idx, title)| {
-                            let enabled = !sync_sticks || idx == 0;
-                            let selected = selected_target == TargetDevice::Stick(idx)
-                                || (sync_sticks
-                                    && idx == 0
-                                    && matches!(selected_target, TargetDevice::Stick(_)));
-                            let view = entity.clone();
-                            pill_button(
-                                format!("target-stick-{idx}"),
-                                title,
-                                if selected {
-                                    PillTone::Selected
-                                } else {
-                                    PillTone::Normal
-                                },
-                                enabled,
-                                scale.sm(),
-                                move |_, cx| {
-                                    view.update(cx, |this, cx| {
-                                        this.state.selected_stick = idx;
-                                        this.state.selected_target = TargetDevice::Stick(idx);
-                                        this.sync_hex_from_selected_led(cx);
-                                        cx.notify();
-                                    });
-                                },
-                            )
-                        },
-                    ))
-                    .child({
-                        let view = entity;
-                        let selected = selected_target == TargetDevice::Motherboard;
-                        pill_button(
-                            "target-mobo",
-                            "主板 & ARGB",
-                            if selected {
-                                PillTone::Selected
-                            } else {
-                                PillTone::Normal
-                            },
-                            !sync_mobo,
-                            scale.sm(),
-                            move |_, cx| {
-                                view.update(cx, |this, cx| {
-                                    this.state.selected_target = TargetDevice::Motherboard;
-                                    this.selected_led = 0;
-                                    this.sync_hex_from_selected_led(cx);
-                                    cx.notify();
-                                });
-                            },
-                        )
-                    }),
-            )
+            .items_stretch()
+            .gap(px(8.0))
+            .px(px(16.0))
+            .py(px(10.0))
+            .border_b_1()
+            .border_color(Palette::hairline())
+            .child({
+                let view = entity.clone();
+                stage_ram_card(
+                    "stage-ram-0",
+                    "内存条 1 (左)",
+                    stick0_sub,
+                    &stick0_cfg.colors,
+                    stick0_led_count,
+                    led_off,
+                    stick0_selected,
+                    false,
+                    scale,
+                    move |_, cx| {
+                        view.update(cx, |this, cx| {
+                            this.state.selected_stick = 0;
+                            this.state.selected_target = TargetDevice::Stick(0);
+                            this.sync_hex_from_selected_led(cx);
+                            cx.notify();
+                        });
+                    },
+                )
+            })
+            .child({
+                let view = entity.clone();
+                sync_link_bridge("bridge-sync-sticks", "双条", sync_sticks, scale, move |_, cx| {
+                    view.update(cx, |this, cx| {
+                        let next = !this.state.active_profile().sync_sticks;
+                        this.state.set_sync_sticks(next);
+                        this.sync_hex_from_selected_led(cx);
+                        this.schedule_debounced_preview(cx);
+                        cx.notify();
+                    });
+                })
+            })
+            .child({
+                let view = entity.clone();
+                stage_ram_card(
+                    "stage-ram-1",
+                    "内存条 2 (右)",
+                    stick1_sub,
+                    &stick1_cfg.colors,
+                    stick1_led_count,
+                    led_off,
+                    stick1_selected,
+                    sync_sticks,
+                    scale,
+                    move |_, cx| {
+                        view.update(cx, |this, cx| {
+                            this.state.selected_stick = 1;
+                            this.state.selected_target = TargetDevice::Stick(1);
+                            this.sync_hex_from_selected_led(cx);
+                            cx.notify();
+                        });
+                    },
+                )
+            })
+            .child({
+                let view = entity.clone();
+                sync_link_bridge("bridge-sync-mobo", "主板", sync_mobo, scale, move |_, cx| {
+                    view.update(cx, |this, cx| {
+                        let next = !this.state.active_profile().sync_mobo;
+                        this.state.set_sync_mobo(next);
+                        this.sync_hex_from_selected_led(cx);
+                        this.schedule_debounced_preview(cx);
+                        cx.notify();
+                    });
+                })
+            })
+            .child({
+                let view = entity;
+                stage_mobo_card(
+                    mobo_sub,
+                    mobo_cfg.colors[0],
+                    led_off,
+                    mobo_selected,
+                    sync_mobo,
+                    scale,
+                    move |_, cx| {
+                        view.update(cx, |this, cx| {
+                            this.state.selected_target = TargetDevice::Motherboard;
+                            this.selected_led = 0;
+                            this.sync_hex_from_selected_led(cx);
+                            cx.notify();
+                        });
+                    },
+                )
+            })
     }
 
-    fn render_mode_list(&self, scale: &ThemeScale, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_mode_pane(&self, scale: &ThemeScale, cx: &mut Context<Self>) -> impl IntoElement {
         let is_mobo = self.state.selected_target == TargetDevice::Motherboard;
         let supports_mode_14 = !is_mobo
             && self
@@ -789,26 +769,21 @@ impl TridentUiView {
         let entity = cx.entity();
 
         div()
-            .w(px(236.0))
+            .w(px(210.0))
             .min_h_0()
-            .max_h(px(360.0))
             .flex()
             .flex_col()
-            .p(px(10.0))
-            .rounded(px(10.0))
-            .bg(Palette::bg_card())
-            .border_1()
-            .border_color(Palette::border_subtle())
+            .px(px(12.0))
+            .py(px(10.0))
+            .border_r_1()
+            .border_color(Palette::hairline())
             .child(
                 div()
-                    .pb(px(6.0))
-                    .mb(px(6.0))
-                    .border_b_1()
-                    .border_color(Palette::border_subtle())
-                    .text_size(scale.heading())
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(Palette::text_primary())
-                    .child("灯光效果"),
+                    .pb(px(7.0))
+                    .text_size(scale.xs())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(Palette::text_muted())
+                    .child("灯效模式"),
             )
             .child(
                 div()
@@ -826,62 +801,50 @@ impl TridentUiView {
                             .track_scroll(&self.mode_scroll_handle)
                             .flex()
                             .flex_col()
-                            .gap(px(4.0))
+                            .gap(px(2.0))
                             .children(
-                        EneMode::ALL_UI_MODES
-                            .iter()
-                            .copied()
-                            .filter(|&m| m != EneMode::DoubleFade || supports_mode_14)
-                            .filter(|&m| !is_mobo || m != EneMode::Direct)
-                            .map(|mode| {
-                                let selected = current_mode == mode;
-                                let view = entity.clone();
-                                div()
-                                    .id(("mode-item", mode as usize))
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .px(px(10.0))
-                                    .py(px(7.0))
-                                    .rounded(px(7.0))
-                                    .cursor_pointer()
-                                    .bg(if selected {
-                                        Palette::accent_soft()
-                                    } else {
-                                        Palette::bg_card_inner()
-                                    })
-                                    .border_1()
-                                    .border_color(if selected {
-                                        Palette::accent_border()
-                                    } else {
-                                        Palette::border_subtle()
-                                    })
-                                    .hover(|s| {
-                                        if selected {
-                                            s
-                                        } else {
-                                            s.bg(Palette::bg_control_hover())
-                                        }
-                                    })
-                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                        view.update(cx, |this, cx| {
-                                            this.state.draft.led_off = false;
-                                            this.state.active_stick_mut().mode = mode;
-                                            this.schedule_debounced_preview(cx);
-                                            cx.notify();
-                                        });
-                                    })
-                                    .child(
+                                EneMode::ALL_UI_MODES
+                                    .iter()
+                                    .copied()
+                                    .filter(|&m| m != EneMode::DoubleFade || supports_mode_14)
+                                    .filter(|&m| !is_mobo || m != EneMode::Direct)
+                                    .map(|mode| {
+                                        let selected = current_mode == mode;
+                                        let view = entity.clone();
                                         div()
+                                            .id(("mode-item", mode as usize))
                                             .flex()
                                             .flex_row()
                                             .items_center()
                                             .gap(px(8.0))
+                                            .px(px(8.0))
+                                            .py(px(5.5))
+                                            .rounded(px(6.0))
+                                            .cursor_pointer()
+                                            .bg(if selected {
+                                                Palette::bg_elevated()
+                                            } else {
+                                                gpui::transparent_black()
+                                            })
+                                            .hover(|s| {
+                                                if selected {
+                                                    s
+                                                } else {
+                                                    s.bg(Palette::bg_control())
+                                                }
+                                            })
+                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                view.update(cx, |this, cx| {
+                                                    this.state.draft.led_off = false;
+                                                    this.state.active_stick_mut().mode = mode;
+                                                    this.schedule_debounced_preview(cx);
+                                                    cx.notify();
+                                                });
+                                            })
                                             .child(
                                                 div()
-                                                    .w(px(3.0))
-                                                    .h(px(14.0))
+                                                    .w(px(2.5))
+                                                    .h(px(13.0))
                                                     .rounded_full()
                                                     .bg(if selected {
                                                         Palette::accent()
@@ -903,10 +866,9 @@ impl TridentUiView {
                                                         Palette::text_secondary()
                                                     })
                                                     .child(mode.label_zh()),
-                                            ),
-                                    )
-                            }),
-                    ),
+                                            )
+                                    }),
+                            ),
                     )
                     .child({
                         let view = entity;
@@ -930,8 +892,9 @@ impl TridentUiView {
             )
     }
 
-    fn render_color_editor(&mut self, scale: &ThemeScale, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_editor_pane(&mut self, scale: &ThemeScale, cx: &mut Context<Self>) -> impl IntoElement {
         let is_mobo = self.state.selected_target == TargetDevice::Motherboard;
+        let sync_sticks = self.state.active_profile().sync_sticks;
         let led_count = if is_mobo {
             1
         } else {
@@ -949,49 +912,47 @@ impl TridentUiView {
             .copied()
             .unwrap_or(active.colors[0]);
 
-        // Keep HexInput typography synced with current font settings and enabled state.
-        let hex_enabled = custom_colors;
+        let target_heading = match self.state.selected_target {
+            TargetDevice::Motherboard => "主板与 5V ARGB 灯区",
+            TargetDevice::Stick(_) if sync_sticks => "双条内存 · 灯珠调色",
+            TargetDevice::Stick(0) => "内存条 1 (左) · 灯珠调色",
+            TargetDevice::Stick(_) => "内存条 2 (右) · 灯珠调色",
+        };
+
         let hex_size = scale.sm();
         let hex_font = scale.font_family.clone();
         self.hex_input.update(cx, |input, _| {
-            input.configure(hex_enabled, hex_size, hex_font);
+            input.configure(custom_colors, hex_size, hex_font);
         });
 
         let entity = cx.entity();
         let ui_speed = 5u8.saturating_sub(active.speed.min(4)).clamp(1, 5);
-
         let rgb_channels = [
-            ("红 (R)", 0usize, gpui::rgb(0xFF4B5C).into()),
-            ("绿 (G)", 1usize, gpui::rgb(0x36DF7B).into()),
-            ("蓝 (B)", 2usize, gpui::rgb(0x34A8FF).into()),
+            ("红 (R)", 0usize, gpui::rgb(0xF43F5E).into()),
+            ("绿 (G)", 1usize, gpui::rgb(0x22C55E).into()),
+            ("蓝 (B)", 2usize, gpui::rgb(0x38BDF8).into()),
         ];
 
         div()
             .flex_1()
             .flex()
             .flex_col()
-            .gap(px(8.0))
-            .p(px(11.0))
-            .rounded(px(10.0))
-            .bg(Palette::bg_card())
-            .border_1()
-            .border_color(Palette::border_subtle())
-            // Section Header + sync all LEDs toggle
+            .gap(px(12.0))
+            .px(px(18.0))
+            .py(px(12.0))
+            // Section header & Sync All LEDs switch
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .pb(px(6.0))
-                    .border_b_1()
-                    .border_color(Palette::border_subtle())
                     .child(
                         div()
                             .text_size(scale.heading())
-                            .font_weight(gpui::FontWeight::BOLD)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(Palette::text_primary())
-                            .child(if is_mobo { "主板与 ARGB 颜色" } else { "灯珠与颜色" }),
+                            .child(target_heading),
                     )
                     .when(!is_mobo, |d| {
                         let view = entity.clone();
@@ -1023,12 +984,21 @@ impl TridentUiView {
                         ))
                     }),
             )
-            // Visual RAM stick / Motherboard Aura preview
+            // Zoomed clickable 8-LED bar or Motherboard hint
             .child(if is_mobo {
-                mobo_aura_visual(color, led_off, scale)
+                div()
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .rounded(px(6.0))
+                    .bg(Palette::bg_inset())
+                    .border_1()
+                    .border_color(Palette::hairline())
+                    .text_size(scale.sm())
+                    .text_color(Palette::text_secondary())
+                    .child("统一调节主板板载灯区与机箱 5V ARGB 接口颜色及亮度")
             } else {
                 let view = entity.clone();
-                ram_module_visual(
+                zoomed_led_strip(
                     &active.colors,
                     led_count,
                     self.selected_led,
@@ -1044,17 +1014,76 @@ impl TridentUiView {
                     },
                 )
             })
-            // RGB Sliders card
+            // Color swatches + HEX row + R/G/B sliders (directly on surface, no box clutter)
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
-                    .p(px(11.0))
-                    .rounded(px(8.0))
-                    .bg(Palette::bg_card_inner())
-                    .border_1()
-                    .border_color(Palette::border_subtle())
+                    .gap(px(9.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(7.0))
+                                    .children(QUICK_SWATCHES.iter().enumerate().map(
+                                        |(idx, &(_name, sw))| {
+                                            let view = entity.clone();
+                                            let active_swatch = color == sw;
+                                            div()
+                                                .id(("swatch", idx))
+                                                .w(px(22.0))
+                                                .h(px(22.0))
+                                                .rounded_full()
+                                                .bg(rgb_to_hsla(sw))
+                                                .border_2()
+                                                .border_color(if active_swatch {
+                                                    gpui::white().into()
+                                                } else {
+                                                    Palette::hairline_strong()
+                                                })
+                                                .when(custom_colors, |d| {
+                                                    d.cursor_pointer().on_mouse_down(
+                                                        MouseButton::Left,
+                                                        move |_, _, cx| {
+                                                            view.update(cx, |this, cx| {
+                                                                this.apply_selected_color(
+                                                                    sw, true, cx,
+                                                                );
+                                                            });
+                                                        },
+                                                    )
+                                                })
+                                                .when(!custom_colors, |d| d.opacity(0.4))
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .w(px(22.0))
+                                            .h(px(22.0))
+                                            .rounded(px(5.0))
+                                            .bg(rgb_to_hsla(color))
+                                            .border_1()
+                                            .border_color(Palette::hairline_strong()),
+                                    )
+                                    .child(self.hex_input.clone()),
+                            ),
+                    )
                     .children(rgb_channels.into_iter().map(|(label, ch_idx, fill_hsla)| {
                         let view = entity.clone();
                         let val = color[ch_idx];
@@ -1070,7 +1099,7 @@ impl TridentUiView {
                                 value_text: format!("{val}"),
                                 fraction: f32::from(val) / 255.0,
                                 fill_color: fill_hsla,
-                                track_gradient: Some((gpui::rgb(0x161B26).into(), fill_hsla)),
+                                track_gradient: Some((Palette::bg_inset(), fill_hsla)),
                                 enabled: custom_colors,
                                 scale,
                                 bounds_slot: self.slider_bounds.rgb[ch_idx].clone(),
@@ -1083,97 +1112,21 @@ impl TridentUiView {
                                 });
                             },
                         )
-                    }))
-                    // HEX input + live swatch + quick preset swatches
-                    .child(
-                        div()
-                            .pt(px(4.0))
-                            .flex()
-                            .flex_row()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(10.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(
-                                        div()
-                                            .text_size(scale.sm())
-                                            .text_color(Palette::text_secondary())
-                                            .child("HEX 色值:"),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(24.0))
-                                            .h(px(24.0))
-                                            .rounded(px(5.0))
-                                            .bg(rgb_to_hsla(color))
-                                            .border_1()
-                                            .border_color(Palette::border_strong()),
-                                    )
-                                    .child(self.hex_input.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .children(QUICK_SWATCHES.iter().enumerate().map(
-                                        |(idx, &(_name, sw))| {
-                                            let view = entity.clone();
-                                            let active_swatch = color == sw;
-                                            div()
-                                                .id(("swatch", idx))
-                                                .w(px(22.0))
-                                                .h(px(22.0))
-                                                .rounded(px(5.0))
-                                                .bg(rgb_to_hsla(sw))
-                                                .border_2()
-                                                .border_color(if active_swatch {
-                                                    gpui::white().into()
-                                                } else {
-                                                    Palette::border_strong()
-                                                })
-                                                .when(custom_colors, |d| {
-                                                    d.cursor_pointer().on_mouse_down(
-                                                        MouseButton::Left,
-                                                        move |_, _, cx| {
-                                                            view.update(cx, |this, cx| {
-                                                                this.apply_selected_color(
-                                                                    sw, true, cx,
-                                                                );
-                                                            });
-                                                        },
-                                                    )
-                                                })
-                                                .when(!custom_colors, |d| d.opacity(0.42))
-                                        },
-                                    )),
-                            ),
-                    ),
+                    })),
             )
-            // Brightness, Speed, Direction parameters card
+            // Hairline divider before optical dynamics
+            .child(div().h(px(1.0)).w_full().bg(Palette::hairline()))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
-                    .p(px(11.0))
-                    .rounded(px(8.0))
-                    .bg(Palette::bg_card_inner())
-                    .border_1()
-                    .border_color(Palette::border_subtle())
                     .child({
                         let view = entity.clone();
                         slider_row(
                             SliderSpec {
                                 id: "slider-brightness",
-                                label: "亮度 (%)",
+                                label: "亮度",
                                 value_text: format!("{}%", active.brightness),
                                 fraction: f32::from(active.brightness.min(100)) / 100.0,
                                 fill_color: Palette::accent(),
@@ -1200,35 +1153,7 @@ impl TridentUiView {
                             div()
                                 .text_size(scale.xs())
                                 .text_color(Palette::text_muted())
-                                .child("当前为内存内置预设灯效，亮度由硬件固定"),
-                        )
-                    })
-                    .child({
-                        let view = entity.clone();
-                        let speed_enabled = !is_mobo && active.mode.uses_speed();
-                        slider_row(
-                            SliderSpec {
-                                id: "slider-speed",
-                                label: "速度",
-                                value_text: format!("{ui_speed} / 5"),
-                                fraction: f32::from(ui_speed - 1) / 4.0,
-                                fill_color: Palette::purple_accent(),
-                                track_gradient: None,
-                                enabled: speed_enabled,
-                                scale,
-                                bounds_slot: self.slider_bounds.speed.clone(),
-                            },
-                            move |ev, bounds, _, cx| {
-                                view.update(cx, |this, cx| {
-                                    this.active_drag = Some((ActiveSlider::Speed, bounds));
-                                    this.apply_slider_position(
-                                        ActiveSlider::Speed,
-                                        bounds,
-                                        ev.position,
-                                        cx,
-                                    );
-                                });
-                            },
+                                .child("当前为内存内置预设灯效，颜色与亮度由硬件固定"),
                         )
                     })
                     .child(
@@ -1236,175 +1161,313 @@ impl TridentUiView {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(10.0))
-                            .when(is_mobo || !active.mode.uses_direction(), |d| d.opacity(0.42))
+                            .gap(px(14.0))
+                            .child(div().flex_1().child({
+                                let view = entity.clone();
+                                let speed_enabled = !is_mobo && active.mode.uses_speed();
+                                slider_row(
+                                    SliderSpec {
+                                        id: "slider-speed",
+                                        label: "速度",
+                                        value_text: format!("{ui_speed}/5"),
+                                        fraction: f32::from(ui_speed - 1) / 4.0,
+                                        fill_color: Palette::purple_accent(),
+                                        track_gradient: None,
+                                        enabled: speed_enabled,
+                                        scale,
+                                        bounds_slot: self.slider_bounds.speed.clone(),
+                                    },
+                                    move |ev, bounds, _, cx| {
+                                        view.update(cx, |this, cx| {
+                                            this.active_drag = Some((ActiveSlider::Speed, bounds));
+                                            this.apply_slider_position(
+                                                ActiveSlider::Speed,
+                                                bounds,
+                                                ev.position,
+                                                cx,
+                                            );
+                                        });
+                                    },
+                                )
+                            }))
                             .child(
                                 div()
-                                    .w(px(78.0))
-                                    .text_size(scale.sm())
-                                    .text_color(Palette::text_secondary())
-                                    .child("方向"),
-                            )
-                            .child({
-                                let view = entity.clone();
-                                let enabled = !is_mobo && active.mode.uses_direction();
-                                pill_button(
-                                    "dir-forward",
-                                    "默认",
-                                    if active.direction == EneDirection::Forward {
-                                        PillTone::Selected
-                                    } else {
-                                        PillTone::Normal
-                                    },
-                                    enabled,
-                                    scale.sm(),
-                                    move |_, cx| {
-                                        view.update(cx, |this, cx| {
-                                            this.state.active_stick_mut().direction =
-                                                EneDirection::Forward;
-                                            this.schedule_debounced_preview(cx);
-                                            cx.notify();
-                                        });
-                                    },
-                                )
-                            })
-                            .child({
-                                let view = entity;
-                                let enabled = !is_mobo && active.mode.uses_direction();
-                                pill_button(
-                                    "dir-reverse",
-                                    "反方向",
-                                    if active.direction == EneDirection::Reverse {
-                                        PillTone::Selected
-                                    } else {
-                                        PillTone::Normal
-                                    },
-                                    enabled,
-                                    scale.sm(),
-                                    move |_, cx| {
-                                        view.update(cx, |this, cx| {
-                                            this.state.active_stick_mut().direction =
-                                                EneDirection::Reverse;
-                                            this.schedule_debounced_preview(cx);
-                                            cx.notify();
-                                        });
-                                    },
-                                )
-                            }),
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .when(is_mobo || !active.mode.uses_direction(), |d| {
+                                        d.opacity(0.4)
+                                    })
+                                    .child(
+                                        div()
+                                            .text_size(scale.sm())
+                                            .text_color(Palette::text_secondary())
+                                            .child("方向"),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .gap(px(3.0))
+                                            .p(px(2.0))
+                                            .rounded(px(6.0))
+                                            .bg(Palette::bg_inset())
+                                            .border_1()
+                                            .border_color(Palette::hairline())
+                                            .child({
+                                                let view = entity.clone();
+                                                let enabled =
+                                                    !is_mobo && active.mode.uses_direction();
+                                                pill_button(
+                                                    "dir-forward",
+                                                    "默认",
+                                                    if active.direction == EneDirection::Forward {
+                                                        PillTone::Selected
+                                                    } else {
+                                                        PillTone::Ghost
+                                                    },
+                                                    enabled,
+                                                    scale.xs(),
+                                                    move |_, cx| {
+                                                        view.update(cx, |this, cx| {
+                                                            this.state.active_stick_mut().direction =
+                                                                EneDirection::Forward;
+                                                            this.schedule_debounced_preview(cx);
+                                                            cx.notify();
+                                                        });
+                                                    },
+                                                )
+                                            })
+                                            .child({
+                                                let view = entity;
+                                                let enabled =
+                                                    !is_mobo && active.mode.uses_direction();
+                                                pill_button(
+                                                    "dir-reverse",
+                                                    "反方向",
+                                                    if active.direction == EneDirection::Reverse {
+                                                        PillTone::Selected
+                                                    } else {
+                                                        PillTone::Ghost
+                                                    },
+                                                    enabled,
+                                                    scale.xs(),
+                                                    move |_, cx| {
+                                                        view.update(cx, |this, cx| {
+                                                            this.state.active_stick_mut().direction =
+                                                                EneDirection::Reverse;
+                                                            this.schedule_debounced_preview(cx);
+                                                            cx.notify();
+                                                        });
+                                                    },
+                                                )
+                                            }),
+                                    ),
+                            ),
                     ),
             )
     }
 
-    fn render_footer(&self, scale: &ThemeScale, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_sticky_footer(&self, scale: &ThemeScale, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
+        let (status_color, status_text) = if let Some(ref msg) = self.last_message {
+            (Palette::accent(), msg.clone())
+        } else if self.state.dirty {
+            (Palette::warn(), "有未保存的灯光调整，点击右侧应用保存".to_string())
+        } else {
+            (Palette::ok(), "配置已同步至硬件".to_string())
+        };
         let apply_label = if self.state.dirty {
             "应用并保存 *"
         } else {
             "应用并保存"
         };
+
+        div()
+            .h(px(48.0))
+            .px(px(16.0))
+            .bg(Palette::bg_titlebar())
+            .border_t_1()
+            .border_color(Palette::hairline())
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(7.0))
+                    .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(status_color))
+                    .child(
+                        div()
+                            .text_size(scale.xs())
+                            .text_color(Palette::text_secondary())
+                            .child(status_text),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child({
+                        let view = entity.clone();
+                        pill_button(
+                            "btn-rainbow",
+                            "恢复默认彩虹",
+                            PillTone::Ghost,
+                            true,
+                            scale.sm(),
+                            move |_, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.state.restore_default_rainbow();
+                                    this.sync_hex_from_selected_led(cx);
+                                    this.push_preview_to_hardware();
+                                    cx.notify();
+                                });
+                            },
+                        )
+                    })
+                    .child({
+                        let view = entity.clone();
+                        pill_button(
+                            "btn-reset",
+                            "重置",
+                            PillTone::Normal,
+                            true,
+                            scale.sm(),
+                            move |_, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.state.reset();
+                                    this.sync_hex_from_selected_led(cx);
+                                    this.push_preview_to_hardware();
+                                    this.last_message = Some("已撤销未保存的修改".to_string());
+                                    cx.notify();
+                                });
+                            },
+                        )
+                    })
+                    .child({
+                        let view = entity;
+                        pill_button(
+                            "btn-apply-save",
+                            apply_label,
+                            PillTone::Primary,
+                            true,
+                            scale.sm(),
+                            move |_, cx| {
+                                view.update(cx, |this, cx| this.save_and_apply(cx));
+                            },
+                        )
+                    }),
+            )
+    }
+
+    fn render_settings_drawer(&self, scale: &ThemeScale, cx: &mut Context<Self>) -> impl IntoElement {
+        let entity = cx.entity();
+        let auto_start = self.state.draft.auto_start;
         let min_to_tray = self.state.draft.minimize_to_tray_on_close;
         let exit_after = self.state.draft.startup_exit_after_apply;
         let current_font = self.state.draft.font_name.clone();
         let font_size = self.state.draft.font_size;
 
         div()
-            .relative()
+            .id("settings-drawer")
+            .absolute()
+            .top(px(42.0))
+            .right(px(12.0))
+            .w(px(340.0))
+            .p(px(14.0))
+            .rounded(px(10.0))
+            .bg(Palette::bg_elevated())
+            .border_1()
+            .border_color(Palette::hairline_strong())
+            .shadow(vec![BoxShadow {
+                color: rgba_to_hsla([0, 0, 0], 190),
+                offset: point(px(0.0), px(8.0)),
+                blur_radius: px(24.0),
+                spread_radius: px(2.0),
+                inset: false,
+            }])
             .flex()
             .flex_col()
-            .gap(px(8.0))
-            .p(px(12.0))
-            .rounded(px(10.0))
-            .bg(Palette::bg_card())
-            .border_1()
-            .border_color(Palette::border_subtle())
-            // Primary action buttons row
+            .gap(px(10.0))
+            // Header
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .gap(px(10.0))
+                    .pb(px(6.0))
+                    .border_b_1()
+                    .border_color(Palette::hairline())
                     .child(
                         div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child({
-                                let view = entity.clone();
-                                pill_button(
-                                    "btn-apply-save",
-                                    apply_label,
-                                    PillTone::Primary,
-                                    true,
-                                    scale.sm(),
-                                    move |_, cx| {
-                                        view.update(cx, |this, cx| this.save_and_apply(cx));
-                                    },
-                                )
-                            })
-                            .child({
-                                let view = entity.clone();
-                                pill_button(
-                                    "btn-reset",
-                                    "重置",
-                                    PillTone::Normal,
-                                    true,
-                                    scale.sm(),
-                                    move |_, cx| {
-                                        view.update(cx, |this, cx| {
-                                            this.state.reset();
-                                            this.sync_hex_from_selected_led(cx);
-                                            this.push_preview_to_hardware();
-                                            this.last_message =
-                                                Some("已撤销未保存的修改".to_string());
-                                            cx.notify();
-                                        });
-                                    },
-                                )
-                            })
-                            .child({
-                                let view = entity.clone();
-                                pill_button(
-                                    "btn-rainbow",
-                                    "恢复默认彩虹",
-                                    PillTone::Normal,
-                                    true,
-                                    scale.sm(),
-                                    move |_, cx| {
-                                        view.update(cx, |this, cx| {
-                                            this.state.restore_default_rainbow();
-                                            this.sync_hex_from_selected_led(cx);
-                                            this.push_preview_to_hardware();
-                                            cx.notify();
-                                        });
-                                    },
-                                )
-                            }),
+                            .text_size(scale.base())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(Palette::text_primary())
+                            .child("系统与界面设置"),
                     )
                     .child({
                         let view = entity.clone();
                         pill_button(
-                            "btn-exit-all",
-                            "退出整个软件",
-                            PillTone::Danger,
+                            "btn-close-settings",
+                            "收起",
+                            PillTone::Ghost,
                             true,
-                            scale.sm(),
-                            move |window, cx| {
-                                view.update(cx, |this, _| this.exit_entire_app(window));
+                            scale.xs(),
+                            move |_, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.settings_open = false;
+                                    cx.notify();
+                                });
                             },
                         )
                     }),
             )
-            // Tray & startup behavior toggles row
+            // Startup & Tray toggles
             .child(
                 div()
                     .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(16.0))
+                    .flex_col()
+                    .gap(px(7.0))
+                    .child(
+                        div()
+                            .text_size(scale.xs())
+                            .text_color(Palette::text_muted())
+                            .child("启动与驻留策略"),
+                    )
+                    .child({
+                        let view = entity.clone();
+                        toggle_switch(
+                            "toggle-auto-start",
+                            "开机自启",
+                            auto_start,
+                            true,
+                            scale,
+                            move |_, cx| {
+                                view.update(cx, |this, cx| {
+                                    let next = !this.state.draft.auto_start;
+                                    if let Ok(exe) = std::env::current_exe() {
+                                        match set_auto_start(next, &exe) {
+                                            Ok(()) => {
+                                                this.save_global_flags(|c| c.auto_start = next);
+                                            }
+                                            Err(e) => {
+                                                this.last_message = Some(e);
+                                            }
+                                        }
+                                    }
+                                    cx.notify();
+                                });
+                            },
+                        )
+                    })
                     .child({
                         let view = entity.clone();
                         toggle_switch(
@@ -1426,7 +1489,7 @@ impl TridentUiView {
                         let view = entity.clone();
                         toggle_switch(
                             "toggle-exit-after",
-                            "开机应用后自动退出 (0 MB 常驻，不监听睡眠唤醒)",
+                            "开机应用后自动退出 (0 MB 常驻)",
                             exit_after,
                             true,
                             scale,
@@ -1440,66 +1503,50 @@ impl TridentUiView {
                         )
                     }),
             )
-            // Font family dropdown trigger & live font size slider row
+            .child(div().h(px(1.0)).w_full().bg(Palette::hairline()))
+            // Font & size section
             .child(
                 div()
                     .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(12.0))
+                    .flex_col()
+                    .gap(px(7.0))
+                    .child(
+                        div()
+                            .text_size(scale.xs())
+                            .text_color(Palette::text_muted())
+                            .child("界面字体与字号"),
+                    )
                     .child(
                         div()
                             .flex()
                             .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .text_size(scale.sm())
-                                    .text_color(Palette::text_secondary())
-                                    .child("界面字体:"),
-                            )
-                            .child(
-                                div()
-                                    .id("font-dropdown-btn")
-                                    .px(px(10.0))
-                                    .py(px(4.0))
-                                    .rounded(px(6.0))
-                                    .bg(Palette::bg_control())
-                                    .border_1()
-                                    .border_color(if self.font_menu_open {
-                                        Palette::accent()
+                            .flex_wrap()
+                            .gap(px(5.0))
+                            .children(self.available_fonts.iter().enumerate().map(|(idx, &name)| {
+                                let selected = name == current_font;
+                                let view = entity.clone();
+                                pill_button(
+                                    format!("font-pill-{idx}"),
+                                    name,
+                                    if selected {
+                                        PillTone::Selected
                                     } else {
-                                        Palette::border_strong()
-                                    })
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(Palette::bg_control_hover()))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.font_menu_open = !this.font_menu_open;
+                                        PillTone::Normal
+                                    },
+                                    true,
+                                    scale.xs(),
+                                    move |_, cx| {
+                                        view.update(cx, |this, cx| {
+                                            this.save_global_flags(|c| {
+                                                c.font_name = name.to_string()
+                                            });
                                             cx.notify();
-                                        }),
-                                    )
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(
-                                        div()
-                                            .text_size(scale.sm())
-                                            .text_color(Palette::text_primary())
-                                            .child(current_font.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(scale.xs())
-                                            .text_color(Palette::text_muted())
-                                            .child(if self.font_menu_open { "▲" } else { "▼" }),
-                                    ),
-                            ),
+                                        });
+                                    },
+                                )
+                            })),
                     )
-                    .child(div().flex_1().child({
+                    .child({
                         let view = entity.clone();
                         slider_row(
                             SliderSpec {
@@ -1525,70 +1572,44 @@ impl TridentUiView {
                                 });
                             },
                         )
-                    })),
+                    }),
             )
-            // Floating font preset menu above the font button when opened
-            .when(self.font_menu_open, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .left(px(86.0))
-                        .bottom(px(44.0))
-                        .w(px(164.0))
-                        .p(px(6.0))
-                        .rounded(px(8.0))
-                        .bg(Palette::bg_card_inner())
-                        .border_1()
-                        .border_color(Palette::border_strong())
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.0))
-                        .children(self.available_fonts.iter().enumerate().map(|(idx, &name)| {
-                            let selected = name == current_font;
-                            let view = entity.clone();
-                            div()
-                                .id(("font-option", idx))
-                                .px(px(10.0))
-                                .py(px(5.0))
-                                .rounded(px(5.0))
-                                .cursor_pointer()
-                                .bg(if selected {
-                                    Palette::accent_soft()
-                                } else {
-                                    gpui::transparent_black()
-                                })
-                                .hover(|s| s.bg(Palette::bg_control_hover()))
-                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                    view.update(cx, |this, cx| {
-                                        this.save_global_flags(|c| c.font_name = name.to_string());
-                                        this.font_menu_open = false;
-                                        cx.notify();
-                                    });
-                                })
-                                .text_size(scale.sm())
-                                .text_color(if selected {
-                                    Palette::accent()
-                                } else {
-                                    Palette::text_primary()
-                                })
-                                .child(name)
-                        })),
-                )
-            })
-            .when_some(self.last_message.clone(), |d, msg| {
-                d.child(
-                    div()
-                        .px(px(10.0))
-                        .py(px(5.0))
-                        .rounded(px(6.0))
-                        .bg(Palette::accent_soft())
-                        .border_1()
-                        .border_color(Palette::accent_border())
-                        .text_size(scale.xs())
-                        .text_color(Palette::text_primary())
-                        .child(msg),
-                )
-            })
+            .child(div().h(px(1.0)).w_full().bg(Palette::hairline()))
+            // Hardware diagnostics + full exit
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_size(scale.xs())
+                            .text_color(Palette::text_muted())
+                            .child(format!("内存: {}", self.hw_status)),
+                    )
+                    .child(
+                        div()
+                            .text_size(scale.xs())
+                            .text_color(Palette::text_muted())
+                            .child(format!("主板: {}", self.mobo_status)),
+                    ),
+            )
+            .child(
+                div()
+                    .pt(px(4.0))
+                    .flex()
+                    .justify_end()
+                    .child(pill_button(
+                        "btn-exit-all",
+                        "退出整个软件 (含托盘)",
+                        PillTone::Danger,
+                        true,
+                        scale.xs(),
+                        move |window, cx| {
+                            entity.update(cx, |this, _| this.exit_entire_app(window));
+                        },
+                    )),
+            )
     }
 }
 
@@ -1598,10 +1619,11 @@ impl Render for TridentUiView {
 
         div()
             .id("trident-root")
+            .relative()
             .size_full()
             .flex()
             .flex_col()
-            .bg(Palette::bg_window())
+            .bg(Palette::bg_surface())
             .font_family(scale.font_family.clone())
             .font_weight(scale.font_weight)
             .text_color(Palette::text_primary())
@@ -1623,6 +1645,8 @@ impl Render for TridentUiView {
                 }),
             )
             .child(self.render_titlebar(&scale, cx))
+            .child(self.render_profile_bar(&scale, cx))
+            // Center scrollable workspace (only overflows if window is resized small or font > 20pt)
             .child(
                 div()
                     .flex_1()
@@ -1638,20 +1662,16 @@ impl Render for TridentUiView {
                             .track_scroll(&self.main_scroll_handle)
                             .flex()
                             .flex_col()
-                            .gap(px(8.0))
-                            .p(px(10.0))
-                            .child(self.render_top_bar(&scale, cx))
-                            .child(self.render_device_bar(&scale, cx))
+                            .child(self.render_hardware_stage(&scale, cx))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_h(px(300.0))
                                     .flex()
                                     .flex_row()
-                                    .items_stretch()
-                                    .gap(px(8.0))
-                                    .child(self.render_mode_list(&scale, cx))
-                                    .child(self.render_color_editor(&scale, cx)),
-                            )
-                            .child(self.render_footer(&scale, cx)),
+                                    .child(self.render_mode_pane(&scale, cx))
+                                    .child(self.render_editor_pane(&scale, cx)),
+                            ),
                     )
                     .child({
                         let view = cx.entity();
@@ -1673,6 +1693,10 @@ impl Render for TridentUiView {
                         )
                     }),
             )
+            .child(self.render_sticky_footer(&scale, cx))
+            .when(self.settings_open, |d| {
+                d.child(self.render_settings_drawer(&scale, cx))
+            })
     }
 }
 
@@ -1701,10 +1725,10 @@ pub fn run_ui_window() -> Result<(), String> {
         preload_custom_fonts(cx);
         register_hex_input_key_bindings(cx);
 
-        let bounds = Bounds::centered(None, size(px(960.0), px(740.0)), cx);
+        let bounds = Bounds::centered(None, size(px(900.0), px(620.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(800.0), px(540.0))),
+            window_min_size: Some(size(px(800.0), px(520.0))),
             titlebar: Some(TitlebarOptions {
                 title: Some(UI_WINDOW_TITLE.into()),
                 appears_transparent: true,

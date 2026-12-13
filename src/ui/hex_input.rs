@@ -680,22 +680,22 @@ impl Render for HexInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus_handle.is_focused(window);
         let border_color = if !self.enabled {
-            Palette::border_subtle()
+            Palette::hairline()
         } else if focused {
             Palette::accent()
         } else {
-            Palette::border_strong()
+            Palette::hairline_strong()
         };
 
         div()
             .id("hex-input-box")
             .key_context("HexInput")
             .track_focus(&self.focus_handle)
-            .w(px(108.0))
+            .w(px(102.0))
             .px(px(10.0))
-            .py(px(4.0))
+            .py(px(3.0))
             .rounded(px(6.0))
-            .bg(Palette::track_bg())
+            .bg(Palette::bg_inset())
             .border_1()
             .border_color(border_color)
             .font_family(self.font_family.clone())

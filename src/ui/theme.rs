@@ -1,5 +1,5 @@
 //! Visual tokens, typography scale, and Windows DirectWrite font resolution
-//! for the GPUI interface of TridentRGB Lite.
+//! for the V3 Obsidian Hardware Studio GPUI interface of TridentRGB Lite.
 
 use std::borrow::Cow;
 use std::path::Path;
@@ -27,78 +27,73 @@ pub const FONT_CANDIDATES: &[(&str, &str, &str, FontWeight)] = &[
     ),
 ];
 
-/// Palette tokens for the dark anodized hardware utility aesthetic.
+/// Anodized obsidian palette tokens with restrained cyan studio accents so
+/// hardware lighting colors remain the visual centerpiece.
 pub struct Palette;
 
 impl Palette {
-    pub fn bg_window() -> Hsla {
-        rgb(0x0D1017).into()
-    }
     pub fn bg_titlebar() -> Hsla {
-        rgb(0x090C11).into()
+        rgb(0x08090C).into()
     }
-    pub fn bg_card() -> Hsla {
-        rgb(0x131823).into()
+    pub fn bg_surface() -> Hsla {
+        rgb(0x111318).into()
     }
-    pub fn bg_card_inner() -> Hsla {
-        rgb(0x181F2D).into()
+    pub fn bg_elevated() -> Hsla {
+        rgb(0x181B22).into()
+    }
+    pub fn bg_inset() -> Hsla {
+        rgb(0x0D0F13).into()
     }
     pub fn bg_control() -> Hsla {
-        rgb(0x1D2638).into()
+        rgb(0x1C2029).into()
     }
     pub fn bg_control_hover() -> Hsla {
-        rgb(0x253046).into()
+        rgb(0x252A36).into()
     }
-    pub fn bg_chip() -> Hsla {
-        rgb(0x151B27).into()
+    pub fn hairline() -> Hsla {
+        rgb(0x212530).into()
     }
-    pub fn border_subtle() -> Hsla {
-        rgb(0x232C3E).into()
-    }
-    pub fn border_strong() -> Hsla {
-        rgb(0x34435E).into()
+    pub fn hairline_strong() -> Hsla {
+        rgb(0x323847).into()
     }
     pub fn text_primary() -> Hsla {
-        rgb(0xEEF3FB).into()
+        rgb(0xF1F4F9).into()
     }
     pub fn text_secondary() -> Hsla {
-        rgb(0x9BA9C4).into()
+        rgb(0x9AA3B5).into()
     }
     pub fn text_muted() -> Hsla {
-        rgb(0x667694).into()
+        rgb(0x636C7E).into()
     }
     pub fn accent() -> Hsla {
-        rgb(0x2DC8FF).into()
+        rgb(0x38BDF8).into()
     }
     pub fn accent_soft() -> Hsla {
-        rgba(0x2DC8FF28).into()
+        rgba(0x38BDF822).into()
     }
     pub fn accent_border() -> Hsla {
-        rgba(0x2DC8FF8C).into()
+        rgba(0x38BDF878).into()
     }
     pub fn purple_accent() -> Hsla {
-        rgb(0x9B6BFF).into()
+        rgb(0xA78BFA).into()
     }
     pub fn danger() -> Hsla {
-        rgb(0xFF5D6C).into()
+        rgb(0xF43F5E).into()
     }
     pub fn danger_soft() -> Hsla {
-        rgba(0xFF5D6C29).into()
+        rgba(0xF43F5E24).into()
     }
     pub fn ok() -> Hsla {
-        rgb(0x3EE48B).into()
+        rgb(0x22C55E).into()
     }
     pub fn warn() -> Hsla {
-        rgb(0xF5A623).into()
+        rgb(0xF59E0B).into()
     }
-    pub fn track_bg() -> Hsla {
-        rgb(0x0C1018).into()
+    pub fn ram_metal_top() -> Hsla {
+        rgb(0x21252E).into()
     }
-    pub fn ram_metal() -> Hsla {
-        rgb(0x1B202C).into()
-    }
-    pub fn ram_metal_dark() -> Hsla {
-        rgb(0x11151E).into()
+    pub fn ram_metal_bottom() -> Hsla {
+        rgb(0x13161C).into()
     }
 }
 
@@ -123,7 +118,7 @@ impl ThemeScale {
     }
 
     pub fn heading(&self) -> Pixels {
-        px((self.base_px + 1.5).min(23.5))
+        px((self.base_px + 0.5).min(22.5))
     }
 
     pub fn base(&self) -> Pixels {
