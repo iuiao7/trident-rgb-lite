@@ -1593,7 +1593,10 @@ pub fn parse_hex(s: &str) -> Option<[u8; 3]> {
 
 /// Launches the on-demand GPUI Chinese configuration window centered on the primary display.
 pub fn run_ui_window() -> Result<(), String> {
-    application().run(|cx: &mut App| {
+    let open_error: Rc<std::cell::RefCell<Option<String>>> = Rc::new(std::cell::RefCell::new(None));
+    let open_error_cb = open_error.clone();
+
+    application().run(move |cx: &mut App| {
         preload_custom_fonts(cx);
         register_hex_input_key_bindings(cx);
 
@@ -1611,12 +1614,22 @@ pub fn run_ui_window() -> Result<(), String> {
             ..Default::default()
         };
 
-        cx.open_window(options, |window, cx| {
+        let task = cx.open_window(options, |window, cx| {
             cx.new(|cx| TridentUiView::new(window, cx))
+        });
+        cx.spawn(async move |cx| {
+            if let Err(err) = task.await {
+                *open_error_cb.borrow_mut() = Some(format!("图形界面启动失败: {err:#}"));
+                let _ = cx.update(|cx| cx.quit());
+            }
         })
-        .detach_and_log_err(cx);
+        .detach();
         cx.activate(true);
     });
+
+    if let Some(err) = open_error.borrow_mut().take() {
+        return Err(err);
+    }
     Ok(())
 }
 
@@ -1627,6 +1640,12 @@ mod tests {
     use super::theme::{resolve_dwrite_font, ThemeScale};
     use super::widgets::{fraction_to_u8, slider_fraction_from_x};
     use super::*;
+
+    #[test]
+    fn test_hex_input_key_bindings_parse_cleanly() {
+        let bindings = super::hex_input::build_hex_input_key_bindings();
+        assert!(!bindings.is_empty());
+    }
 
     #[test]
     fn test_parse_hex_rejects_multibyte_utf8_without_panicking() {

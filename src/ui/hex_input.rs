@@ -38,9 +38,9 @@ pub enum HexInputEvent {
     ColorChanged([u8; 3]),
 }
 
-/// Registers keyboard shortcuts for [`HexInput`] editing on Windows.
-pub fn register_hex_input_key_bindings(cx: &mut App) {
-    cx.bind_keys([
+/// Builds the Windows keyboard shortcuts for [`HexInput`] editing.
+pub fn build_hex_input_key_bindings() -> Vec<KeyBinding> {
+    vec![
         KeyBinding::new("backspace", Backspace, Some("HexInput")),
         KeyBinding::new("delete", Delete, Some("HexInput")),
         KeyBinding::new("left", Left, Some("HexInput")),
@@ -53,11 +53,12 @@ pub fn register_hex_input_key_bindings(cx: &mut App) {
         KeyBinding::new("ctrl-v", Paste, Some("HexInput")),
         KeyBinding::new("ctrl-c", Copy, Some("HexInput")),
         KeyBinding::new("ctrl-x", Cut, Some("HexInput")),
-        KeyBinding::new("secondary-a", SelectAll, Some("HexInput")),
-        KeyBinding::new("secondary-v", Paste, Some("HexInput")),
-        KeyBinding::new("secondary-c", Copy, Some("HexInput")),
-        KeyBinding::new("secondary-x", Cut, Some("HexInput")),
-    ]);
+    ]
+}
+
+/// Registers keyboard shortcuts for [`HexInput`] editing on Windows.
+pub fn register_hex_input_key_bindings(cx: &mut App) {
+    cx.bind_keys(build_hex_input_key_bindings());
 }
 
 /// Interactive single-line `#RRGGBB` text input backed by GPUI's `EntityInputHandler`.
