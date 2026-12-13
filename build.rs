@@ -1,30 +1,16 @@
-//! Build script that embeds an explicit `asInvoker` Windows manifest so CLI
-//! commands and unit tests run without forced elevation, while GUI runs can
-//! self-elevate cleanly at runtime when PawnIO access is needed.
+//! Build script that embeds the custom application icon as Win32 icon ID `1`
+//! so `gpui_platform_windows` and Windows Explorer display `assets/app.ico`.
+//!
+//! `gpui`'s `windows-manifest` feature already embeds an `asInvoker` + `PerMonitorV2`
+//! application manifest (`RT_MANIFEST` ID 1), so this script intentionally avoids
+//! emitting a duplicate manifest resource.
 
 fn main() {
     #[cfg(target_os = "windows")]
     {
+        println!("cargo:rerun-if-changed=assets/app.ico");
         let mut res = winresource::WindowsResource::new();
-        res.set_icon("assets/app.ico");
-        res.set_manifest(
-            r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="0.1.0.0" processorArchitecture="*" name="TridentRgbLite" type="win32"/>
-  <description>TridentRGB Lite DDR5 Lighting Controller</description>
-  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
-    <security>
-      <requestedPrivileges>
-        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
-      </requestedPrivileges>
-    </security>
-  </trustInfo>
-  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
-    <application>
-      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
-    </application>
-  </compatibility>
-</assembly>"#,
-        );
+        res.set_icon_with_id("assets/app.ico", "1");
         if let Err(err) = res.compile() {
             println!("cargo:warning=winresource skipped: {err}");
         }
