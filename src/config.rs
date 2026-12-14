@@ -127,6 +127,8 @@ pub struct AppConfig {
     pub auto_start: bool,
     pub startup_exit_after_apply: bool,
     pub minimize_to_tray_on_close: bool,
+    #[serde(default = "default_true")]
+    pub sleep_led_off: bool,
     #[serde(default = "default_font_size")]
     pub font_size: u8,
     #[serde(default = "default_font_name")]
@@ -148,6 +150,7 @@ impl Default for AppConfig {
             auto_start: false,
             startup_exit_after_apply: false,
             minimize_to_tray_on_close: true,
+            sleep_led_off: true,
             font_size: default_font_size(),
             font_name: default_font_name(),
             theme: UiTheme::default(),

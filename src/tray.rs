@@ -43,8 +43,10 @@ const IDM_PROFILE_BASE: usize = 1010;
 const IDM_LED_OFF: usize = 1020;
 const IDM_EXIT: usize = 1099;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const PBT_APMSUSPEND: u32 = 0x0004;
 const PBT_APMRESUMESUSPEND: u32 = 0x0007;
 const PBT_APMRESUMEAUTOMATIC: u32 = 0x0012;
+const SUSPEND_OFF_WAIT_TIMEOUT: Duration = Duration::from_millis(1200);
 const WAKE_COOLDOWN: Duration = Duration::from_secs(2);
 
 /// Coalesces back-to-back Windows power resume events (`PBT_APMRESUMEAUTOMATIC` +
@@ -77,6 +79,7 @@ impl WakeCoalescer {
 enum TrayWorkerCmd {
     SwitchProfile(usize),
     ToggleLedOff,
+    SuspendOff(mpsc::SyncSender<()>),
     WakeReapply,
 }
 
@@ -91,6 +94,10 @@ fn tray_worker() -> &'static Sender<TrayWorkerCmd> {
                 match cmd {
                     TrayWorkerCmd::SwitchProfile(idx) => handle_tray_profile_switch(idx),
                     TrayWorkerCmd::ToggleLedOff => handle_tray_led_off_toggle(),
+                    TrayWorkerCmd::SuspendOff(done_tx) => {
+                        apply_sleep_off_to_hardware();
+                        let _ = done_tx.send(());
+                    }
                     TrayWorkerCmd::WakeReapply => {
                         if wake_gate.should_trigger(Instant::now()) {
                             std::thread::sleep(Duration::from_millis(600));
@@ -255,19 +262,40 @@ fn remove_tray_icon(hwnd: HWND) {
     }
 }
 
-fn apply_saved_to_hardware() {
-    let cfg = AppConfig::load_or_default(&AppConfig::default_path());
+/// Builds an in-memory off configuration for system sleep without touching `config.json`.
+pub fn build_sleep_off_config(cfg: &AppConfig) -> Option<AppConfig> {
+    if !cfg.sleep_led_off || cfg.led_off {
+        return None;
+    }
+    let mut off_cfg = cfg.clone();
+    off_cfg.led_off = true;
+    Some(off_cfg)
+}
+
+fn apply_hardware_config(cfg: &AppConfig, attempts: u32, retry_delay: Duration) {
     if let Ok(mut bus) = probe::open_live_bus(None) {
         let _ = startup::apply_config_with_retry(
             &mut bus,
             &[0, 2, 1],
-            &cfg,
+            cfg,
             VERIFIED_CHANNEL_ORDER,
-            4,
-            Duration::from_millis(250),
+            attempts,
+            retry_delay,
         );
     }
-    let _ = startup::apply_mobo_saved(&cfg);
+    let _ = startup::apply_mobo_saved(cfg);
+}
+
+fn apply_saved_to_hardware() {
+    let cfg = AppConfig::load_or_default(&AppConfig::default_path());
+    apply_hardware_config(&cfg, 4, Duration::from_millis(250));
+}
+
+fn apply_sleep_off_to_hardware() {
+    let cfg = AppConfig::load_or_default(&AppConfig::default_path());
+    if let Some(off_cfg) = build_sleep_off_config(&cfg) {
+        apply_hardware_config(&off_cfg, 2, Duration::from_millis(80));
+    }
 }
 
 fn handle_tray_profile_switch(profile_idx: usize) {
@@ -372,7 +400,13 @@ unsafe extern "system" fn tray_wnd_proc(
         }
         WM_POWERBROADCAST => {
             let evt = wparam.0 as u32;
-            if evt == PBT_APMRESUMEAUTOMATIC || evt == PBT_APMRESUMESUSPEND {
+            if evt == PBT_APMSUSPEND {
+                let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
+                if tray_worker().send(TrayWorkerCmd::SuspendOff(done_tx)).is_ok() {
+                    // Wait briefly so LEDs shut off cleanly before S3 sleep suspends CPU execution.
+                    let _ = done_rx.recv_timeout(SUSPEND_OFF_WAIT_TIMEOUT);
+                }
+            } else if evt == PBT_APMRESUMEAUTOMATIC || evt == PBT_APMRESUMESUSPEND {
                 let _ = tray_worker().send(TrayWorkerCmd::WakeReapply);
             }
             LRESULT(1)
@@ -464,5 +498,21 @@ mod tests {
         assert!(gate.should_trigger(t0));
         assert!(!gate.should_trigger(t0 + Duration::from_millis(200)));
         assert!(gate.should_trigger(t0 + Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn test_build_sleep_off_config_respects_flags_without_mutating_source() {
+        let mut cfg = AppConfig::default();
+        assert!(cfg.sleep_led_off);
+        let off = build_sleep_off_config(&cfg).expect("expected sleep-off config");
+        assert!(off.led_off);
+        assert!(!cfg.led_off);
+
+        cfg.sleep_led_off = false;
+        assert!(build_sleep_off_config(&cfg).is_none());
+
+        cfg.sleep_led_off = true;
+        cfg.led_off = true;
+        assert!(build_sleep_off_config(&cfg).is_none());
     }
 }

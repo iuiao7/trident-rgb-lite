@@ -122,6 +122,7 @@ impl AppState {
             self.draft.auto_start = external.auto_start;
             self.draft.startup_exit_after_apply = external.startup_exit_after_apply;
             self.draft.minimize_to_tray_on_close = external.minimize_to_tray_on_close;
+            self.draft.sleep_led_off = external.sleep_led_off;
             self.draft.font_size = external.font_size;
             self.draft.font_name = external.font_name;
             self.draft.theme = external.theme;

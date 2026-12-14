@@ -1505,6 +1505,7 @@ impl TridentUiView {
         let auto_start = self.state.draft.auto_start;
         let min_to_tray = self.state.draft.minimize_to_tray_on_close;
         let exit_after = self.state.draft.startup_exit_after_apply;
+        let sleep_led_off = self.state.draft.sleep_led_off;
         let current_font = self.state.draft.font_name.clone();
         let font_size = self.state.draft.font_size;
 
@@ -1645,6 +1646,23 @@ impl TridentUiView {
                                 view.update(cx, |this, cx| {
                                     let next = !this.state.draft.startup_exit_after_apply;
                                     this.save_global_flags(|c| c.startup_exit_after_apply = next);
+                                    cx.notify();
+                                });
+                            },
+                        )
+                    })
+                    .child({
+                        let view = entity.clone();
+                        toggle_switch(
+                            "toggle-sleep-off",
+                            "系统睡眠时自动熄灭灯光 (唤醒自动恢复)",
+                            sleep_led_off,
+                            true,
+                            scale,
+                            move |_, cx| {
+                                view.update(cx, |this, cx| {
+                                    let next = !this.state.draft.sleep_led_off;
+                                    this.save_global_flags(|c| c.sleep_led_off = next);
                                     cx.notify();
                                 });
                             },
